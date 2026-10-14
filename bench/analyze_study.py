@@ -28,6 +28,101 @@ from math import comb
 from pathlib import Path
 
 STUDY = Path(__file__).resolve().parent / "results" / "haiku-study" / "main.jsonl"
+CANARY = Path(__file__).resolve().parent / "results" / "haiku-study" / "canary.jsonl"
+
+# A stop the harness imposed, as opposed to the agent deciding it was done.
+# MAX_STEPS (loop.py:28) and the --max-calls budget are both 60, which is how
+# these two came to be reported as one number; they are separate stops.
+CEILINGS = frozenset({"budget", "step limit"})
+
+
+def load_rows(path: Path) -> list[dict]:
+    """Result rows only, skipping the run's configuration header line."""
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        if row.get("instance_id") and row.get("arm"):
+            rows.append(row)
+    return rows
+
+
+def _stops(row: dict) -> list[str]:
+    """`stopped_by` is per attempt, so it is a list even at one attempt each."""
+    sb = row.get("stopped_by")
+    if sb is None:
+        return []
+    return list(sb) if isinstance(sb, list) else [sb]
+
+
+def spend(rows: list[dict]) -> dict:
+    """Priced spend and model calls, totalled and split by arm.
+
+    Every figure comes from the rows' own `cost_usd` and `model_calls`. Nothing
+    is read from a ledger, a log or an environment outside this repository.
+    """
+    out = {"usd": 0.0, "calls": 0, "by_arm": {}}
+    for row in rows:
+        arm = row["arm"]
+        a = out["by_arm"].setdefault(arm, {"usd": 0.0, "calls": 0, "n": 0})
+        usd = row.get("cost_usd") or 0.0
+        calls = row.get("model_calls") or 0
+        a["usd"] += usd
+        a["calls"] += calls
+        a["n"] += 1
+        out["usd"] += usd
+        out["calls"] += calls
+    return out
+
+
+def stop_reasons(rows: list[dict], *, arm: str) -> dict[str, int]:
+    """How each attempt in `arm` ended, counted per attempt."""
+    tally: dict[str, int] = {}
+    for row in rows:
+        if row["arm"] != arm:
+            continue
+        for s in _stops(row):
+            tally[s] = tally.get(s, 0) + 1
+    return tally
+
+
+def failure_breakdown(rows: list[dict], *, arm: str) -> dict:
+    """Of the attempts that did not resolve, which ran out and which gave up.
+
+    A failure that hit a ceiling says nothing about the agent's reasoning --
+    it was cut off. A failure that stopped itself submitted a wrong fix it
+    believed in. Reporting them together loses the only useful distinction.
+    """
+    ceiling_ids, choice_ids = [], []
+    for row in rows:
+        if row["arm"] != arm or row.get("resolved"):
+            continue
+        if CEILINGS & set(_stops(row)):
+            ceiling_ids.append(row["instance_id"])
+        else:
+            choice_ids.append(row["instance_id"])
+    return {
+        "unresolved": len(ceiling_ids) + len(choice_ids),
+        "ceiling": len(ceiling_ids),
+        "by_choice": len(choice_ids),
+        "ceiling_ids": ceiling_ids,
+        "by_choice_ids": choice_ids,
+    }
+
+
+def submission_failures(rows: list[dict], *, arm: str) -> list[str]:
+    """Instances where the arm produced no patch at all.
+
+    These are not losses on the merits: nothing was graded, because nothing was
+    submitted. A resolve rate that includes them is part plumbing measurement.
+    """
+    return [
+        row["instance_id"]
+        for row in rows
+        if row["arm"] == arm and not row.get("submitted")
+    ]
 
 
 def load_pairs(path: Path) -> dict[str, dict[str, bool]]:
@@ -126,6 +221,46 @@ def main() -> int:
     print(f"  95% percentile CI for the difference: [{lo:+.3f}, {hi:+.3f}]")
     print(f"  share of resamples <= 0: "
           f"{sum(1 for d in diffs if d <= 0) / len(diffs):.4f}")
+
+    # --- spend, stops and submissions, all from the same committed rows -----
+    rows = load_rows(args.path)
+    canary_rows = load_rows(CANARY) if CANARY.exists() else []
+    main_s = spend(rows)
+
+    print()
+    print("spend (from cost_usd and model_calls in the result rows):")
+    for arm in sorted(main_s["by_arm"]):
+        a = main_s["by_arm"][arm]
+        print(f"  {arm:10s} ${a['usd']:.4f} over {a['calls']} calls "
+              f"({a['n']} instances)")
+    print(f"  main run   ${main_s['usd']:.4f} over {main_s['calls']} calls")
+    if canary_rows:
+        c = spend(canary_rows)
+        print(f"  canary     ${c['usd']:.4f} over {c['calls']} calls")
+        both = spend(rows + canary_rows)
+        print(f"  TOTAL      ${both['usd']:.4f} over {both['calls']} calls "
+              f"(study + canary)")
+    unpriced = sum(r.get("unpriced_calls") or 0 for r in rows + canary_rows)
+    print(f"  unpriced calls: {unpriced}")
+
+    print()
+    print("agent stops (per attempt):")
+    for reason, k in sorted(stop_reasons(rows, arm="agent").items()):
+        kind = "harness ceiling" if reason in CEILINGS else "agent's own choice"
+        print(f"  {reason:12s} {k:2d}   ({kind})")
+    fb = failure_breakdown(rows, arm="agent")
+    print(f"  of {fb['unresolved']} unresolved: {fb['ceiling']} cut off by a "
+          f"ceiling, {fb['by_choice']} stopped by choice")
+
+    nosub = submission_failures(rows, arm="agentless")
+    print()
+    print(f"baseline produced no patch on {len(nosub)} of "
+          f"{sum(1 for r in rows if r['arm'] == 'agentless')} instances:")
+    by_id = {r["instance_id"]: r for r in rows if r["arm"] == "agentless"}
+    for iid in nosub:
+        note = by_id[iid].get("notes") or ["(no cause recorded)"]
+        first = note[0] if isinstance(note, list) else note
+        print(f"  {iid:30s} {first}")
     return 0
 
 

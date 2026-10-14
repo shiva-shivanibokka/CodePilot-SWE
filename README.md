@@ -15,8 +15,9 @@ tools — beats a fixed, tool-free pipeline on real GitHub issues.
 **What has been measured, and what has not.** The agent's design choices were
 measured on CodePilot's own 20-task suite (below). The SWE-bench comparison has
 now been run **as a funded pilot**, not as the full design: 10 SWE-bench Lite
-instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.4892 over
-588 calls**. Results and every caveat are in
+instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.7432 over
+604 calls** including the canary ($2.5165 over 560 for the study itself).
+Results and every caveat are in
 [`bench/results/haiku-study/RESULTS.md`](bench/results/haiku-study/RESULTS.md).
 
 | | agent | agentless |
@@ -28,6 +29,14 @@ instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.4892 over
 
 All **4 discordant pairs favour the agent and 0 favour the baseline** — there
 was no instance the baseline resolved and the agent did not.
+
+**The single largest caveat, stated before the result:** the baseline submitted
+**no patch at all on 4 of its 10** instances (malformed JSON, a search string
+absent from the file, a prompt over the context bound, and a localisation naming
+a file that does not exist). Nothing was graded on those, so its 1/10 is partly
+a measure of single-shot plumbing — it resolved **1 of the 6** it actually
+submitted. Two of the four are inherent to a pipeline with no feedback loop; two
+are implementation gaps a fairer baseline would not have.
 
 **This is not a significant result and must not be written up as one.** Exact
 McNemar on those 4 discordant pairs gives two-sided **p = 0.125**, and that is
@@ -59,8 +68,10 @@ functions can be imported without its heavy optional deps — and is not itself
 a second grader. So nothing here establishes that the local grader and the
 official one agree; that comparison is still owed.
 
-Further limits, all measured and listed in the study's RESULTS.md: the agent's
-60-step ceiling binds on **2 of 10** instances; two instances
+Further limits, all measured and listed in the study's RESULTS.md: a harness
+ceiling stopped the agent on **5 of 10** instances (the 60-call budget on 4, the
+60-step limit on 1), and 3 of its 5 failures were cut off rather than wrong; the
+baseline submitted nothing on **4 of 10**; two instances
 (`django-12308`, `django-13551`) are easier than intended because their `empty`
 arm partly passes; the surviving 10 instances span only **django and sympy**;
 and **10 of the 20** sampled candidates were excluded (`instances.sample(20,
@@ -301,7 +312,7 @@ before the committed rows (MERGE_DECISIONS D23, D24).
 **The funded pilot ran** on 2026-10-05: 10 Lite instances, one attempt each,
 `claude-haiku-4-5-20251001`, `--max-calls 60 --max-cost 0.75` per attempt,
 local grading backend. Agent **5/10** vs agentless **1/10**, 4–0 on discordant
-pairs, $2.4892 over 588 calls. Exact McNemar two-sided **p = 0.125** (not
+pairs, $2.7432 over 604 calls including the canary. Exact McNemar two-sided **p = 0.125** (not
 significant, and the floor for this design); bootstrap 95% CI for the paired
 difference **[+0.100, +0.700]** around a point estimate of +0.400
 (`python -m bench.analyze_study`). Full write-up, the 10 exclusions with their
@@ -310,7 +321,8 @@ measured causes, and the deviations from this plan:
 
 Scope limits that keep this a pilot rather than a score: grading in a local
 virtualenv (so **not leaderboard-comparable**), no grader-agreement evidence,
-the step ceiling binding on 2 of 10, two instances easier than intended, and a
+a ceiling stopping the agent on 5 of 10, the baseline submitting nothing on 4 of
+10, two instances easier than intended, and a
 corpus spanning only django and sympy.
 
 **The full design in [`bench/STUDY_PLAN.md`](bench/STUDY_PLAN.md) is still not
@@ -325,13 +337,18 @@ times that if instances are harder and a stronger model works longer than the
 
 ## Limitations
 
-* **No SWE-bench result yet**, as above. The harness is exercised end to end
-  offline with a scripted model (`tests/test_bench_e2e.py`) and on four real
-  instances with a local 7B model (the smoke test).
+* **The SWE-bench result is a 10-instance funded pilot, not a score**, as above.
+  It is not leaderboard-comparable (local grading), a ceiling stopped the agent
+  on 5 of 10, and the baseline submitted nothing on 4 of 10. The harness is also
+  exercised end to end offline with a scripted model
+  (`tests/test_bench_e2e.py`) and on four real instances with a local 7B model
+  (the smoke test).
 * **The in-repo grader is not the official one.** It applies the official
   criterion (every FAIL_TO_PASS and PASS_TO_PASS id passes), in this
   repository's environment. Django support is implemented from SWE-bench's own
-  log format and unit-tested on log text only.
+  log format; it has now graded 7 real Django instances end to end in the
+  pilot, but only against this local grader — it has never been checked against
+  the official one, so grader agreement is still unestablished.
 * **Selection without reproduction tests.** Agentless's strongest selection
   signal is missing, which likely understates that arm when N > 1.
 * **Budget-matched means matched attempts, not matched dollars.** An agent
@@ -378,7 +395,7 @@ times that if instances are harder and a stronger model works longer than the
 ## Development
 
 ```bash
-pytest -q          # 433 passed, 1 skipped (the opt-in Docker test); no key, no network
+pytest -q          # 444 passed, 1 skipped (the opt-in Docker test); no key, no network
 ruff check .
 python -m codepilot.doctor
 ```

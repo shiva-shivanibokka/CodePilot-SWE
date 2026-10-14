@@ -4,12 +4,48 @@
 agentless baseline **1**. All four discordant instances favoured the agent; there
 was no instance the baseline resolved and the agent did not.
 
+**The baseline's 1 of 10 is partly a measurement of plumbing, not of fixing.**
+On **4 of its 10** instances it submitted no patch at all, so there was nothing
+to grade. The causes are in each row's `notes` and none of them is a wrong fix:
+
+| instance | why nothing was submitted |
+|---|---|
+| `django__django-15851` | no JSON object in the response |
+| `django__django-15814` | the `search` string it emitted does not appear in the file |
+| `sympy__sympy-21171` | prompt over the context bound (~51,302 estimated > 50,000); never sent |
+| `django__django-12308` | localisation named a file that does not exist in the repository |
+
+So the baseline resolved **1 of the 6** it actually submitted. That is the
+honest denominator for its fixing ability, and it narrows the gap the headline
+implies: a better-engineered single-shot baseline would submit on all ten, and
+nothing here measures how many of those four it would then have resolved. Two of
+the four (the absent search string, the missing file) are failures of a
+single-shot pipeline with no feedback loop, which is a real disadvantage of the
+design rather than a bug in this implementation — but the other two (malformed
+JSON, an unchecked prompt length) are implementation gaps that a fairer baseline
+would not have. **This is the largest single caveat on the comparison** and it
+was undisclosed until an audit on 2026-10-13; it is visible to anyone who opens
+the JSONL. `python -m bench.analyze_study` now prints it.
+
 | arm | resolved | model calls | cost |
 |---|---|---|---|
 | agent | **5 / 10** | 542 | $2.254 |
 | agentless | **1 / 10** | 18 | $0.263 |
 
-Total spend for this study including the canary: **$2.4892** over 588 calls.
+Total spend for this study including the canary: **$2.7432 over 604 calls**
+(main run $2.5165 over 560; canary $0.2267 over 44). Every figure is summed from
+`cost_usd` and `model_calls` in the committed result rows by
+`python -m bench.analyze_study`, and pinned in `tests/test_study_spend.py`.
+No call was unpriced.
+
+> **Correction, 2026-10-13.** This line previously read **$2.4892 over 588
+> calls**. That pair appears in no data file in this repository and is *lower*
+> than the main run alone, so it cannot have been a study-plus-canary total; it
+> was almost certainly read off the local SQLite spend ledger, which is not
+> committed. The per-arm table above ($2.254 + $0.263 = $2.517) already
+> contradicted it. The README asks a reader to re-derive its numbers rather
+> than trust them, so this one was going to be caught; it is now derived by
+> code and tested.
 Model: `claude-haiku-4-5-20251001`, pinned, priced at $1/M input and $5/M output
 (LiteLLM 1.103.2's own cost map, which matches Anthropic's published Haiku 4.5
 pricing — checked before the run, because a stale price table would bias every
@@ -83,9 +119,25 @@ section can be re-derived rather than trusted.
 resolution against $0.26. Better outcomes, worse efficiency. The agent spent 1,756
 seconds of wall time and 542 calls; the baseline 18 calls.
 
-**How the agent failed.** Of the 5 it did not resolve, **2 hit the step ceiling**
-and **3 stopped by its own choice with a wrong fix**. So roughly half its failures
-are capacity and half are reasoning — a more useful diagnosis than a bare count.
+**How the agent failed.** Of the 5 it did not resolve, **3 were cut off by a
+ceiling** (`django-12308` and `django-15252` by the call budget, `django-13401`
+by the step limit) and **2 stopped by their own choice with a wrong fix**
+(`django-13551`, `sympy-21171`). So the majority of its failures are capacity
+rather than reasoning, which is the more useful diagnosis — and it means the
+5/10 is a floor set partly by the budget, not a ceiling on the method.
+
+Counting all ten attempts rather than only the failures, a ceiling stopped **5
+of 10**: the 60-call budget on 4 and the 60-step limit on 1. Two of those five
+resolved anyway (`django-15814`, `django-15996` — both budget), which is why the
+failure count and the stop count differ.
+
+> **Correction, 2026-10-13.** This paragraph previously said "**2 hit the step
+> ceiling** and **3 stopped by its own choice**", which inverted the split and
+> attributed every ceiling stop to the step limit. The `stopped_by` values say
+> 4 budget, 1 step limit, 5 finished. The two ceilings were conflated because
+> `MAX_STEPS = 60` (`codepilot/agent/loop.py:28`) and `--max-calls 60` are the
+> same number while counting different things. Pinned in
+> `tests/test_study_spend.py`.
 
 ## Deviations from STUDY_PLAN, and why
 
@@ -107,7 +159,9 @@ Three, all deliberate and all recorded here so the write-up matches what ran:
    **The agent's own `MAX_STEPS = 60` (`codepilot/agent/loop.py:28`) was left
    alone.** It is a hardcoded product default, not a CLI flag, and editing an
    agent's core loop so it scores better on its own benchmark is tuning for the
-   test. It binds on 2 of 10 instances, which is reported rather than removed.
+   test. It binds on **1 of 10** instances (`django-13401`); the separate
+   60-call budget binds on 4 more, so some ceiling stopped 5 of 10. Reported
+   rather than removed.
 
 ## The 10 exclusions, each with its measured reason
 
@@ -186,5 +240,8 @@ repository holds other entry points that would spend an ambient
 - **Two instances are easier than intended** (the `empty` arm partly passes).
 - **Django and sympy only.** The surviving 10 span two codebases, so this does not
   speak to generalisation across project types.
-- **The agent's 60-step ceiling binds on 2 of 10.** Its true rate at a higher
-  ceiling is unmeasured.
+- **A harness ceiling stopped the agent on 5 of 10** — the 60-call budget on 4,
+  the 60-step limit on 1. Its true rate at a higher ceiling is unmeasured, and 3
+  of its 5 failures were cut off rather than wrong.
+- **The baseline submitted no patch on 4 of 10**, so its 1/10 is partly a
+  plumbing measurement; it resolved 1 of the 6 it submitted.

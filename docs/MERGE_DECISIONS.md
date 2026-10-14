@@ -255,7 +255,16 @@ Also from the same review of `grade()`:
 
 Django support (`testlog.parse_django`, `build_test_spec` running
 `tests/runtests.py --verbosity 2`) follows SWE-bench's own approach and is
-unit-tested on log text only; no Django instance has been run end to end here.
+unit-tested on log text.
+
+**Superseded 2026-10-13:** this entry previously ended "no Django instance has
+been run end to end here." The funded pilot of 2026-10-05 ran **7 real Django
+instances** end to end in both arms
+(`bench/results/haiku-study/RESULTS.md`), so the Django log parser and test spec
+are now exercised against live output rather than fixtures. Still true, and not
+superseded: that grading used the **local** backend, so nothing here establishes
+agreement with the official per-instance images (see line 969 — the `swebench`
+package is not installed and the official grader has still never run here).
 
 **Kept from B unchanged:** the HTTP dataset loader and the difficulty-label
 loader (`codepilot/bench/swebench.py`).
@@ -1227,6 +1236,10 @@ the official grader was corrected: it is wired in (D37) but not run.
   (ubuntu/windows × 3.11/3.12); the extra 11 are the tests added alongside
   `bench/analyze_study.py` in this change. The 1 skip is the opt-in Docker
   test.
+  **Superseded 2026-10-13: `pytest -q` now reports 444 passed, 1 skipped.** The
+  extra 11 are `tests/test_study_spend.py`, added with D48 to make the study's
+  spend, stop reasons and submission counts re-derivable from the committed
+  JSONL.
 
 ## D45. Five holes the spend-safety gate found, and three disclosures
 
@@ -1566,3 +1579,82 @@ count the original undercounted (47 pre-rewrite commits carried the path, not
 one) and the account-name matches that remain. It also records that
 `git cat-file -e` is not a valid staleness check while
 `backup/pre-filter-codepilot` keeps the old objects reachable.
+
+## D48. Three study numbers that could not be re-derived, and one undisclosed caveat
+
+An external audit on 2026-10-13 checked the study write-up against the committed
+JSONL rather than against the prose. Four findings, all confirmed by
+recomputation before anything was edited.
+
+**1. The spend figure was not in the data.** README, `bench/STUDY_PLAN.md` and
+the study's own RESULTS.md all said **$2.4892 over 588 calls**. Summing
+`cost_usd` and `model_calls` over the result rows gives:
+
+| source | cost | calls |
+|---|---|---|
+| `main.jsonl` agent | $2.2535 | 542 |
+| `main.jsonl` agentless | $0.2630 | 18 |
+| `main.jsonl` total | **$2.5165** | **560** |
+| `canary.jsonl` | $0.2267 | 44 |
+| **study + canary** | **$2.7432** | **604** |
+
+Neither $2.4892 nor 588 appears in any committed file, and $2.4892 is *lower
+than the main run alone*, so it cannot have been a superset total. It was almost
+certainly read off the local SQLite spend ledger, which is not in the
+repository. The per-arm table printed directly above it already contradicted it
+($2.254 + $0.263 = $2.517), which is the kind of internal inconsistency a reader
+checks first. The README asks the reader to re-derive its numbers rather than
+trust them, so this one was going to be found.
+
+**2. The step ceiling did not bind on 2 of 10.** The `stopped_by` values for the
+agent arm are **4 `budget`, 1 `step limit`, 5 `finished`**. The write-up
+attributed every harness stop to the step ceiling and undercounted them. The two
+were conflated for a concrete reason worth recording: `MAX_STEPS = 60`
+(`codepilot/agent/loop.py:28`) counts agent steps and `--max-calls 60` counts
+model calls, and both were 60, so the two ceilings were indistinguishable by eye
+and separable only by label.
+
+**3. The failure split was inverted.** RESULTS.md said "2 hit the step ceiling
+and 3 stopped by its own choice". Of the 5 unresolved attempts, **3 were cut off
+by a ceiling** (`django-12308`, `django-15252` by budget; `django-13401` by step
+limit) and **2 stopped by choice** (`django-13551`, `sympy-21171`). The
+direction matters: most of the agent's failures were cut off rather than wrong,
+which makes 5/10 a floor set partly by the budget. The old split supported the
+tidier "half capacity, half reasoning" sentence, which is how it survived.
+
+**4. Undisclosed: the baseline submitted nothing on 4 of 10.** `submitted` is
+`false` with an empty diff on `django-12308`, `django-15814`, `django-15851` and
+`sympy-21171`, each with a cause in its own `notes`: a localisation naming a
+file that does not exist, a `search` string absent from the file, no JSON object
+in the response, and a prompt over the context bound that was never sent. So the
+baseline resolved **1 of the 6 it actually submitted**, and the headline 1/10 is
+partly a plumbing measurement. Two of the four follow from a single-shot
+pipeline having no feedback loop -- a genuine disadvantage of that design -- but
+malformed JSON and an unchecked prompt length are implementation gaps a fairer
+baseline would not have. This was flagged in none of the documents and is
+visible to anyone who opens the JSONL. It is now the second paragraph of the
+study's RESULTS.md and a stated caveat in the README, above the result.
+
+**Fix, and why it is code and not prose.** All four classes of number are now
+computed by `bench/analyze_study.py` (`load_rows`, `spend`, `stop_reasons`,
+`failure_breakdown`, `submission_failures`) and printed by
+`python -m bench.analyze_study`, so the documented figures come out of the
+committed data on demand. `tests/test_study_spend.py` pins all of them -- 11
+tests, written first and confirmed red (a collection error: the functions did
+not exist, so zero ran) before the implementation. Suite: 444 passed, 1 skipped;
+`ruff check .` clean.
+
+**Also corrected in the same pass.** The README's Limitations still opened with
+"**No SWE-bench result yet**" and D9 still ended "no Django instance has been
+run end to end here" -- both written before the pilot, which ran 7 real Django
+instances. Both now say what remains true instead: the pilot graded them against
+the **local** backend only, so agreement with the official per-instance images
+is still unestablished and the `swebench` package is still not installed. The
+`replay/public/index.html` page carried the same inverted failure split as
+RESULTS.md and is corrected with it, since it is the public-facing copy.
+
+**Position.** The three wrong numbers were all of one kind: figures restated
+from analysis instead of re-derived from the artefacts. That is the same pattern
+this repository recorded once before -- everything mechanically re-derivable was
+exact, everything that required counting was not. The response is the same: move
+the number into code and pin it.

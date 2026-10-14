@@ -38,8 +38,18 @@
   <p class="aside">
     The sharper finding is cost. The agent cost <strong>8.6×</strong> the baseline for 5×
     the resolutions — <strong>$0.45 per resolution against $0.26</strong>. Better outcomes,
-    worse efficiency. Of the five it missed, two hit the step ceiling and three stopped by
-    their own choice with a wrong fix: roughly half capacity, half reasoning.
+    worse efficiency. Of the five it missed, <strong>three were cut off by a ceiling</strong>
+    (the 60-call budget on two, the 60-step limit on one) and <strong>two stopped by their
+    own choice</strong> with a wrong fix — so most of its failures are capacity, not
+    reasoning, and the 5 of 10 is a floor set partly by the budget.
+  </p>
+  <p class="aside">
+    <strong>The largest caveat.</strong> The baseline submitted no patch at all on
+    <strong>4 of its 10</strong> instances — malformed JSON, a search string absent from the
+    file, a prompt over the context bound, and a localisation naming a file that does not
+    exist — so nothing was graded on those. It resolved <strong>1 of the 6</strong> it
+    actually submitted, and its 1 of 10 is partly a measure of single-shot plumbing rather
+    than of fixing ability.
   </p>
 </section>
 
@@ -64,8 +74,11 @@
 <footer>
   <p>
     Model <code id="f-model">—</code>, pinned · seed <code id="f-seed">—</code> ·
-    grading runs the repository's own tests in a container, and a patch that does not
-    apply is scored as unresolved.
+    grading ran the repository's own tests in a <strong>local virtualenv</strong>, not the
+    official per-instance Docker image, so these absolute rates are
+    <strong>not leaderboard-comparable</strong> — the paired comparison is unaffected,
+    since both arms ran on identical instances in identical environments. A patch that
+    does not apply is scored as unresolved.
     <a href="https://github.com/shiva-shivanibokka/CodePilot-SWE" target="_blank" rel="noopener">Source and full study</a>.
   </p>
   <p class="aside">
