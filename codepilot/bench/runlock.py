@@ -58,7 +58,12 @@ def holder() -> dict | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None if not path.exists() else {"pid": -1, "unreadable": True}
+        # `acquire` creates the file and writes its JSON a moment later, so a
+        # live holder's lock can legitimately be empty for an instant. "pid: 0"
+        # says the holder is unknown, which is not the same as not running --
+        # `break_stale_lock` used to read -1 as dead and delete a live run's
+        # lock (D50).
+        return None if not path.exists() else {"pid": 0, "unreadable": True}
 
 
 class RunLock:
@@ -84,9 +89,15 @@ class RunLock:
         return self
 
     def release(self) -> None:
-        if self.held:
+        if not self.held:
+            return
+        self.held = False
+        # If our lock was broken and another run took the path, the file there
+        # is theirs: unlinking by path alone deleted a successor's lock and the
+        # failure cascaded (D50).
+        info = holder() or {}
+        if info.get("pid") in (os.getpid(), None):
             self.path.unlink(missing_ok=True)
-            self.held = False
 
     def __enter__(self) -> RunLock:
         return self.acquire()
@@ -101,6 +112,15 @@ def break_stale_lock() -> str:
     info = holder()
     if info is None:
         return f"no lock at {path}"
+    if info.get("unreadable"):
+        # `acquire` creates the file before writing its JSON, so an empty lock
+        # can belong to a run that started a moment ago. Treating that as dead
+        # deleted a live holder's lock and let a second paid run start beside
+        # it (D50). Unknown holder means the caller decides, not this.
+        raise RunLocked(
+            f"the lock at {path} cannot be read, so its holder is unknown. If no paid "
+            "run is in progress, delete that file by hand."
+        )
     pid = int(info.get("pid") or -1)
     if pid_alive(pid):
         raise RunLocked(f"pid {pid} is still running; the lock at {path} is not stale")

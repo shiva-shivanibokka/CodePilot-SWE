@@ -37,6 +37,9 @@ OUT = HERE / "public" / "data"
 sys.path.insert(0, str(REPO))
 from codepilot.bench.run import redact  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+from analyze_study import absorbed  # noqa: E402 - the double-count repair (D50)
+
 # Kept to what the page shows, so a reader can check the page against the file
 # without scrolling past fields it ignores. `log_tail` is deliberately excluded:
 # it is the largest field, it is the one truncation damaged, and the page shows
@@ -76,6 +79,9 @@ def main() -> int:
     rows = [json.loads(line) for line in (STUDY / "main.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     config = next(r for r in rows if r.get("arm") == "config")
     runs = [r for r in rows if "instance_id" in r]
+    # main.jsonl holds a single run, so every row belongs to run 0.
+    run_index = 0
+    double = absorbed([{**r, "_run": run_index} for r in runs])
 
     OUT.mkdir(parents=True, exist_ok=True)
     for stale in OUT.glob("*.json"):
@@ -100,12 +106,20 @@ def main() -> int:
         for ev in r.get("transcript") or []:
             kinds[ev.get("kind") or "step"] = kinds.get(ev.get("kind") or "step", 0) + 1
 
+        # An agent row that ran after the agentless arm absorbed its spend,
+        # because the per-arm read matched by tag prefix (D50). Subtract it
+        # here too, or the page shows the inflated figures the write-up no
+        # longer carries.
+        taken = double.get((run_index, iid)) if arm == "agent" else None
+        cost = (r.get("cost_usd", 0.0) or 0.0) - ((taken or {}).get("cost_usd") or 0.0)
+        calls = (r.get("model_calls", 0) or 0) - ((taken or {}).get("model_calls") or 0)
+
         slot = summary.setdefault(iid, {"instance_id": iid, "repo": r.get("repo", ""), "arms": {}})
         slot["arms"][arm] = {
             "resolved": bool(r.get("resolved")),
             "stopped_by": clean(r.get("stopped_by") or []),
-            "cost_usd": r.get("cost_usd", 0.0),
-            "model_calls": r.get("model_calls", 0),
+            "cost_usd": round(cost, 6),
+            "model_calls": calls,
             "wall_seconds": r.get("wall_seconds", 0.0),
             "transcript_events": len(r.get("transcript") or []),
             "changed_lines": r.get("changed_lines", 0),
@@ -116,8 +130,8 @@ def main() -> int:
         t = totals.setdefault(arm, {"resolved": 0, "runs": 0, "model_calls": 0, "cost_usd": 0.0})
         t["runs"] += 1
         t["resolved"] += bool(r.get("resolved"))
-        t["model_calls"] += r.get("model_calls", 0) or 0
-        t["cost_usd"] += r.get("cost_usd", 0.0) or 0.0
+        t["model_calls"] += calls
+        t["cost_usd"] += cost
 
     # Ordered as the study ran them, not alphabetically, so the page matches
     # `RESULTS.md`'s per-instance table row for row.

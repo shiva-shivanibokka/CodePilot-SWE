@@ -29,14 +29,24 @@ the JSONL. `python -m bench.analyze_study` now prints it.
 
 | arm | resolved | model calls | cost |
 |---|---|---|---|
-| agent | **5 / 10** | 542 | $2.254 |
+| agent | **5 / 10** | 528 | $2.033 |
 | agentless | **1 / 10** | 18 | $0.263 |
 
-Total spend for this study including the canary: **$2.7432 over 604 calls**
-(main run $2.5165 over 560; canary $0.2267 over 44). Every figure is summed from
+Total spend for this study including the canary: **$2.4892 over 588 calls**
+(main run $2.2959 over 546; canary $0.1933 over 42). Every figure is summed from
 `cost_usd` and `model_calls` in the committed result rows by
 `python -m bench.analyze_study`, and pinned in `tests/test_study_spend.py`.
 No call was unpriced.
+
+> ⚠️ **Correction, 2026-12-28.** These are not the figures this file carried
+> between 2026-10-13 and today. The harness read each arm's spend by tag
+> *prefix*, and `<instance>:agent` is a prefix of `<instance>:agentless`, so an
+> agent row that ran second absorbed the other arm's calls and cost. The row
+> sums therefore read $2.7432 over 604, and four agent rows reported 62 model
+> calls under a 60-call ceiling — impossible, and the thing that gave it away.
+> D48 had read those row sums as truth and replaced the correct $2.4892 over
+> 588 with them. The corrected totals above agree with the study machine's
+> spend ledger to the cent. See D50.
 
 > **Correction, 2026-10-13.** This line previously read **$2.4892 over 588
 > calls**. That pair appears in no data file in this repository and is *lower*
@@ -115,9 +125,9 @@ contingency and the McNemar p from `main.jsonl`, so every number in this
 section can be re-derived rather than trusted.
 
 **Cost-effectiveness, which is the more interesting finding.** The agent cost
-**8.6×** the baseline ($2.254 vs $0.263) for 5× the resolutions — $0.45 per
+**7.7×** the baseline ($2.033 vs $0.263) for 5× the resolutions — $0.41 per
 resolution against $0.26. Better outcomes, worse efficiency. The agent spent 1,756
-seconds of wall time and 542 calls; the baseline 18 calls.
+seconds of wall time and 528 calls; the baseline 18 calls.
 
 **How the agent failed.** Of the 5 it did not resolve, **3 were cut off by a
 ceiling** (`django-12308` and `django-15252` by the call budget, `django-13401`

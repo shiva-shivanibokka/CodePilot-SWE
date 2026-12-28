@@ -56,6 +56,9 @@ class Workspace:
     session_id: str = "session"
     #: path -> sha256 of the content when the agent last read it.
     _read_ledger: dict[str, str] = field(default_factory=dict)
+    #: Files the agent has been shown in full, and the hash it saw. A whole
+    #: overwrite requires an entry here; a targeted edit does not (D50).
+    _seen_whole: dict[str, str] = field(default_factory=dict)
     _checkpoints: list[Checkpoint] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -245,16 +248,44 @@ class Workspace:
     def _hash(text: str) -> str:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-    def read(self, path: str) -> str:
+    def read(self, path: str, whole: bool = True) -> str:
+        """The file's text, universal-newline.
+
+        `whole` says whether the caller is putting all of this in front of the
+        model. A ranged or truncated read still returns everything (edits match
+        exact strings, not line numbers) but must not earn the right to
+        overwrite the file wholesale -- see `_assert_fresh` (D50).
+        """
         target = self.resolve(path)
         if not target.is_file():
             raise WorkspaceError(f"No such file: {path}")
         content = target.read_text(encoding="utf-8", errors="replace")
-        self._read_ledger[self.relative(target)] = self._hash(content)
+        rel, digest = self.relative(target), self._hash(content)
+        self._read_ledger[rel] = digest
+        if whole:
+            self._seen_whole[rel] = digest
         return content
 
-    def _assert_fresh(self, path: str, target: Path) -> None:
-        """Refuse to write over a file the agent has not seen the current state of."""
+    def note_whole_read(self, path: str) -> None:
+        """Record that the model was shown this file in full, as it stands.
+
+        Read tools hand the model less than they load -- a line range, or a
+        truncated middle -- so only the caller knows whether the whole file got
+        through. It says so here, and `write` requires it (D50).
+        """
+        target = self.resolve(path)
+        rel = self.relative(target)
+        seen = self._read_ledger.get(rel)
+        if seen is not None:
+            self._seen_whole[rel] = seen
+
+    def _assert_fresh(self, path: str, target: Path, require_whole: bool = False) -> None:
+        """Refuse to write over a file the agent has not seen the current state of.
+
+        `require_whole` is for a write that replaces the file entirely: seeing
+        five lines of a thousand-line file is not seeing it, and the gate's own
+        promise is that writing blind cannot discard what is there (D50).
+        """
         rel = self.relative(target)
         if not target.exists():
             return  # creating a new file needs no prior read
@@ -270,14 +301,23 @@ class Workspace:
                 f"{rel} changed on disk since it was read. Read it again before editing; "
                 "the version in context is stale."
             )
+        if require_whole and self._seen_whole.get(rel) != current:
+            raise WorkspaceError(
+                f"{rel} has only been read in part this session. Read it in full before "
+                "replacing it, or use edit_file to change just the part you have seen — "
+                "writing it whole would discard the lines you have not."
+            )
 
     def write(self, path: str, content: str) -> str:
         target = self.resolve(path)
-        self._assert_fresh(path, target)
+        self._assert_fresh(path, target, require_whole=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.exists()
+        content = _normalise_newlines(content)
         target.write_text(content, encoding="utf-8", newline=_newline_of(target))
-        self._read_ledger[self.relative(target)] = self._hash(content)
+        rel, digest = self.relative(target), self._hash(content)
+        self._read_ledger[rel] = digest
+        self._seen_whole[rel] = digest
         verb = "Updated" if existed else "Created"
         return f"{verb} {self.relative(target)} ({content.count(chr(10)) + 1} lines)"
 
@@ -308,14 +348,29 @@ class Workspace:
             )
 
         updated = content.replace(old, new) if replace_all else content.replace(old, new, 1)
+        updated = _normalise_newlines(updated)
         target.write_text(updated, encoding="utf-8", newline=_newline_of(target))
-        self._read_ledger[self.relative(target)] = self._hash(updated)
+        rel, digest = self.relative(target), self._hash(updated)
+        self._read_ledger[rel] = digest
+        self._seen_whole[rel] = digest
         where = f"{count} occurrences" if replace_all and count > 1 else "1 occurrence"
         return f"Edited {self.relative(target)} ({where})"
 
     def mark_read(self, path: str, content: str) -> None:
         """Record a read the workspace did not perform itself (replay, tests)."""
         self._read_ledger[self.relative(self.resolve(path))] = self._hash(content)
+
+
+def _normalise_newlines(text: str) -> str:
+    r"""Collapse any line ending to "\n".
+
+    `write_text(..., newline=...)` translates every "\n" it is given. Content
+    that already carries "\r\n" -- a snippet the model copied out of command
+    output on Windows, say -- therefore became "\r\r\n", a blank line between
+    every line, and the next write was refused as "changed on disk" because the
+    stored hash no longer matched what the file read back as (D50).
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _newline_of(path: Path) -> str:

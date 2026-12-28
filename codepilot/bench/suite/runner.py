@@ -138,6 +138,7 @@ async def run_one(
     config_name: str,
     tool_names: list[str] | None = None,
     max_cost: float = 0.50,
+    max_total_usd: float | None = None,
 ) -> RunResult:
     started = time.monotonic()
     tmp = Path(tempfile.mkdtemp(prefix=f"eval_{task.id}_"))
@@ -153,7 +154,10 @@ async def run_one(
             events=stream,
         )
         budget = Budget(max_usd=max_cost, max_turns=60)
-        client = LLMClient(model=model)
+        # The per-task `Budget` is post-hoc; without a run-wide cap the ledger
+        # never checks anything, so a 20-task sweep on the strong model was
+        # bounded only by `--max-cost` per task and could run away (D50).
+        client = LLMClient(model=model, max_total_usd=max_total_usd)
         error, stopped_by, edited = "", "", []
         infra = False
 
@@ -359,6 +363,11 @@ async def main() -> int:
     parser.add_argument("--effort", default="low")
     parser.add_argument("--max-cost", type=float, default=0.50, dest="max_cost")
     parser.add_argument(
+        "--max-total-usd", type=float, default=5.00, dest="max_total_usd",
+        help="run-wide ceiling, checked by the ledger before each request "
+             "(the project's hard maximum applies)",
+    )
+    parser.add_argument(
         "--experiment",
         choices=["arms", "edit-style", "retrieval", "effort"],
         help="a prepared comparison instead of a plain sweep",
@@ -366,6 +375,15 @@ async def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="no API calls")
     parser.add_argument("--label", default="", help="tag for the results file")
     args = parser.parse_args()
+
+    from codepilot.bench.run import PROJECT_MAX_USD
+    if args.max_total_usd <= 0 or args.max_total_usd != args.max_total_usd:
+        print("  ! --max-total-usd must be a positive number of dollars")
+        return 2
+    if args.max_total_usd > PROJECT_MAX_USD:
+        print(f"  ! --max-total-usd ${args.max_total_usd:.2f} is above this project's hard "
+              f"maximum ${PROJECT_MAX_USD:.2f} (D41)")
+        return 2
 
     _preflight(args.dry_run)
 
@@ -418,6 +436,7 @@ async def main() -> int:
                 task, arm,
                 model=model, effort=effort, config_name=config_name,
                 tool_names=tool_names, max_cost=args.max_cost,
+                max_total_usd=args.max_total_usd,
             )
             results.append(result)
             print(

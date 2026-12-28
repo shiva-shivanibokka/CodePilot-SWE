@@ -842,6 +842,28 @@ def _clean_rejection(exc: BaseException) -> bool:
             and not _status_200_error(exc) and not _transport_error(exc))
 
 
+def _unbilled(exc: BaseException) -> bool:
+    """Did the provider refuse this request without doing any work?
+
+    `_clean_rejection` answers a different question -- whether the run should
+    stop -- and excludes 429 because a rate limit is transient. Transient is
+    not the same as unbilled. A provider that declines to start charges
+    nothing, so its reservation has to be released; keeping it at the worst
+    case spends the cap on requests that cost nothing, which on a free tier
+    (where 429 is the normal reply) can consume a whole study's budget without
+    a single billed call.
+
+    408 is deliberately not included: a request timeout can arrive after the
+    model began work, so that one may genuinely be billed and keeps its
+    reservation.
+    """
+    if _clean_rejection(exc):
+        return True
+    return (_status_of(exc) == 429
+            and not _status_200_error(exc)
+            and not _transport_error(exc))
+
+
 def _retryable(exc: Exception) -> bool:
     if _transport_error(exc):
         return True
@@ -1228,9 +1250,10 @@ class LLMClient:
                 self._settle(call_id)
         if error is not None and call_id is not None:
             message = f"{type(error).__name__}: {_first_line(error)}"
-            if _clean_rejection(error):
+            if _unbilled(error):
                 # The provider refused the request before doing any work: not
-                # billed. Settled at $0.
+                # billed. Settled at $0. Includes a rate limit, which is
+                # transient but costs nothing (D50).
                 self.ledger.settle(call_id, 0.0, error=message)
                 self._settle(call_id)
             else:
@@ -1267,11 +1290,19 @@ class LLMClient:
                      estimate_prompt_tokens(params["messages"], params.get("tools")))
         return prompt * max(price.input, price.cache_write) + max_tokens * price.output
 
-    def spent(self, tag_prefix: str = "") -> TagSpend:
-        """Total spend of every tag starting with `tag_prefix`."""
+    def spent(self, tag_prefix: str = "", exact: bool = False) -> TagSpend:
+        """Total spend of every tag starting with `tag_prefix`.
+
+        `exact` asks for that one tag and nothing else. One arm's tag can be a
+        prefix of another's -- `<instance>:agent` of `<instance>:agentless` --
+        so a prefix read of a single arm silently absorbed the other arm's
+        spend whenever that other arm had already run (D50). A caller that
+        wants a whole instance still passes the prefix, with the colon.
+        """
         total = TagSpend()
         for tag, s in self._spend.items():
-            if tag.startswith(tag_prefix):
+            matches = tag == tag_prefix if exact else tag.startswith(tag_prefix)
+            if matches:
                 total.usage = total.usage + s.usage
                 total.cost_usd += s.cost_usd
                 total.calls += s.calls

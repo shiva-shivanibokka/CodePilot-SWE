@@ -1760,3 +1760,144 @@ correctly from a record that did not mean what it was read to mean, with a
 confident story attached to it. The record that falsified the story was one row
 away in the file being parsed. What the review caught, reading the data would
 have caught first.
+
+## D50. One whole-repo review, and the correction it inverted
+
+Every review until now had been per-component: each piece checked as it was
+built. This was the first pass over the repository as a whole, run as four
+independent reviews — the instruction files, every published figure, the agent
+runtime, the benchmark and its gates — each told the failure history and asked
+to prove the work wrong. It found what per-component review structurally
+cannot: a claim that stopped being true when something else changed.
+
+### The spend figures were wrong, and D48 made them wrong
+
+`LLMClient.spent(tag_prefix)` matched by prefix, and the harness read each
+arm's spend with it. `<instance>:agent` **is a prefix of**
+`<instance>:agentless`. So whenever the agentless arm ran first — the arm order
+is randomised, so roughly half the time — the agent row absorbed the other
+arm's calls, cost and tokens.
+
+The signature was sitting in the committed data the whole time: **four agent
+rows report 62 model calls under a 60-call ceiling.** A count above its own cap
+is arithmetically impossible, and every such row is an instance where agentless
+ran first.
+
+| | calls | USD |
+|---|---|---|
+| row sums, as published since 2026-10-13 | 604 | $2.7432 |
+| agentless spend double-counted | −16 | −$0.2540 |
+| **corrected** | **588** | **$2.4892** |
+
+The study machine's spend ledger holds **exactly 588 settled rows totalling
+$2.4892**. Two independent derivations, agreeing to the cent.
+
+**$2.4892 over 588 was the figure D48 removed.** D48 could not reproduce it
+from the result rows, reasoned it had been "almost certainly read off the local
+SQLite spend ledger, which is not in the repository", and replaced it with the
+row sums — in three documents and two tests. It took an
+unreproducible-but-correct number and substituted a reproducible-but-wrong one.
+
+The lesson is not "trust the ledger". It is that **"I cannot reproduce this"
+and "this is wrong" are different findings.** D48 collapsed them, and its
+reasoning for doing so was plausible and specific and wrong. When a figure
+resists derivation, the measuring instrument is a suspect alongside the
+figure — and an impossibility in the data, like a count above its ceiling, is
+the cheapest place to look first. D48's own closing position was that
+everything mechanically re-derivable was exact; the flaw was in treating the
+derivation itself as mechanical.
+
+Corrected per arm: agent **$2.0329 over 528 calls**, agentless unchanged at
+$0.2630 over 18. Cost per resolution **$0.41 against $0.26**, and the agent
+cost **7.7×** the baseline rather than 8.6×. The resolve rates, the contingency
+table, McNemar and the bootstrap interval are untouched: the bug moved money
+and calls, never outcomes.
+
+`spent(..., exact=True)` fixes the cause. `analyze_study.absorbed()` repairs
+the rows already written, keyed by (run, instance) because a results file can
+hold several appended runs and only the agent row of the *same* run absorbed
+that run's agentless spend. Pinned, including a test asserting the
+62-calls-under-a-60-cap impossibility as the thing that gave it away.
+
+### Bugs the review demonstrated
+
+Each was reproduced before it was changed, and each is now covered.
+
+* **The grader could be told it had passed.** `parse_pytest` read the test
+  run's whole stdout and stderr, so a patch that broke collection and printed
+  `PASSED tests/t.py::test_x` at import time graded as resolved with no test
+  having run. A pass is now credited only from inside pytest's own
+  `short test summary info` section; failures are still read from anywhere,
+  because a forged failure cannot win the grader over.
+* **`--break-stale-lock` deleted live holders' locks.** An unreadable lock
+  returned `pid: -1`, which read as "not running", and `acquire` creates the
+  file before writing its JSON — so a run that started a moment ago looked
+  dead. Three runs held the lock at once in the demonstration, and `release()`
+  then unlinked a successor's lock because it matched by path alone. Unknown
+  holder is now refused outright, and release only removes its own.
+* **Compaction could erase the session silently.** `compact()` inspected
+  neither the summary text nor its stop reason, so an empty or truncated reply
+  replaced the older half with nothing and still reported success. It now
+  refuses to compact on an unusable summary, and a cut that would consume the
+  whole history is rejected.
+* **A failed summarisation killed the turn.** The compaction call was
+  unguarded, so a provider error on housekeeping discarded everything the
+  agent had done that turn. It now degrades to "not compacted".
+* **An interrupt mid-batch guaranteed an abort.** Stopping between tool calls
+  left the remaining `tool_use` blocks unanswered, which is a 400 on the next
+  request. Unexecuted calls now get a "not run" result.
+* **A five-line read could overwrite a thousand-line file.** `workspace.read`
+  hashed the whole file whatever the tool showed the model, so a ranged or
+  truncated read earned the right to replace it wholesale — the precise thing
+  the gate's own error text promises to prevent. A whole-file write now
+  requires a whole-file read; `edit_file` is unaffected, since it replaces a
+  string it has seen.
+* **CRLF files were corrupted and then locked.** Content already containing
+  `\r\n` was translated again on write, producing `\r\r\n`, after which the
+  stored hash no longer matched the disk and the next write was refused as
+  "changed on disk" — pointing the model at an external editor that did not
+  exist. Content is normalised before writing.
+* **The task-suite runner had no cap.** `PROJECT_MAX_USD` and the run-wide
+  ledger ceiling bound only `bench.run`; the suite runner built a client with
+  no `max_total_usd`, so a 20-task sweep on the strong model was bounded only
+  per task. It now takes `--max-total-usd`, default $5, refused above the
+  project maximum.
+* **The official grader could not run.** It imported `swebench.harness` before
+  importing the compatibility stubs that exist to make those imports work.
+* Smaller: refused edits were reported as edited files; outages and
+  non-arm rows entered the paired statistics although the harness's own rule
+  excludes them.
+
+### Three false claims in instruction files written days earlier
+
+All three were mine, all written after D48, all in files whose subject is
+accuracy.
+
+* `spend-money` attributed five caps to `Budget`, which has three, and called
+  `--max-prompt-tokens` post-hoc when it is the one check that happens *before*
+  the request leaves. It also said the spend caps invalidate the response
+  cache; four of the five never reach the request parameters at all.
+* `re-derive-numbers` said the drift figures "will not change when the study
+  numbers do". `bench/drift.py` reads the same `main.jsonl` that
+  `analyze_study` reads.
+* That same skill's carrier list omitted both skill files, which between them
+  carry the study totals, D48's superseded figure and `p = 0.1250` — the exact
+  failure the skill exists to catch.
+
+`spend-money` also presented a sentence from `STUDY_PLAN.md` as whole when it
+was cut before a clause. The criticism it was making survives; the quotation
+discipline did not.
+
+### Position
+
+D48 said the failure mode was restating figures instead of re-deriving them,
+and D49 said it was reading a record that did not mean what it appeared to.
+This pass says something narrower and worse: **a correction is itself a claim,
+and nothing here was checking corrections.** D48's finding 1 was reviewed,
+documented, published across three files and pinned by two tests, and it was
+backwards. The tests did not catch it because they asserted the same wrong
+number the documents did, derived the same wrong way.
+
+What caught it was reviewing the repository as a whole rather than the change
+in front of us, and asking a reviewer to find an impossibility rather than to
+confirm a figure. That is the practice this entry is for.

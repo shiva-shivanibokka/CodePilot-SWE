@@ -132,14 +132,21 @@ async def read_file(
     ctx: ToolContext, path: str, start_line: int | None = None, end_line: int | None = None
 ) -> str:
     # The whole file is read either way, so the read ledger records the hash of
-    # what is on disk: edits match exact strings, not line numbers.
-    content = ctx.workspace.read(path)
+    # what is on disk: edits match exact strings, not line numbers. What the
+    # model is *shown* is another matter, and `whole` carries it: a ranged or
+    # truncated read does not earn the right to overwrite the file (D50).
+    content = ctx.workspace.read(path, whole=False)
     lines = content.splitlines()
     first = max(1, int(start_line or 1))
     last = min(len(lines), int(end_line or len(lines)))
     numbered = "\n".join(f"{i:5d} | {lines[i - 1]}" for i in range(first, last + 1))
     span = "" if (first, last) == (1, len(lines)) else f", showing {first}-{last}"
-    return _truncate(f"{path} ({content.count(chr(10)) + 1} lines{span})\n\n{numbered}")
+    full = f"{path} ({content.count(chr(10)) + 1} lines{span})\n\n{numbered}"
+    out = _truncate(full)
+    if (first, last) == (1, len(lines)) and out == full:
+        # Every line of the file reached the model, uncut.
+        ctx.workspace.note_whole_read(path)
+    return out
 
 
 @tool(
@@ -511,7 +518,7 @@ async def find_symbol(ctx: ToolContext, name: str, include_source: bool = True) 
         if internal:
             out.append("    calls: " + ", ".join(internal[:8]))
         if include_source:
-            lines = ctx.workspace.read(symbol.file).splitlines()
+            lines = ctx.workspace.read(symbol.file, whole=False).splitlines()
             body = lines[symbol.line - 1 : symbol.end_line]
             out.append("\n".join(f"{symbol.line + i:5d} | {ln}" for i, ln in enumerate(body)))
         out.append("")

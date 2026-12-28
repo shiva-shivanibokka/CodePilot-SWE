@@ -9,11 +9,11 @@ second one judges the first. That is the whole reason this file is strict.
 `codepilot/cli.py` reads it from the workspace root and passes it to
 `Conversation`, which puts it in the cached prefix behind the system prompt and
 carries the system cache breakpoint on it (`Conversation.system_blocks`). The
-hosted server, the web UI, the benchmark and the task-suite runner all run
-with no project instructions, so none of this reaches them — the agent arm
-builds its conversation without them, and the agentless arm builds no
-conversation at all. The rules below still bind anyone editing those paths; they are simply
-not in those paths' prompts.
+hosted server, the web UI, the benchmark, the task-suite runner and the GitHub
+integration all run with no project instructions, so none of this reaches them
+— the agent arm builds its conversation without them, and the agentless arm
+builds no conversation at all. The rules below still bind anyone editing those
+paths; they are simply not in those paths' prompts.
 
 Two consequences of sitting in a cached prefix, both deliberate:
 
@@ -100,9 +100,10 @@ fails.
   unmodified. So there is no bug in that folder to find and
   fix. Do not lint it, and do not "correct" a fixture to match a task's
   expectations.
-* The request's prefix order — tools, then the system prompt, then this file —
-  is fixed for cache reasons, with the system breakpoint on the last stable
-  block — there is a second, rolling one on the latest message, which
+* The prefix order this repository controls is the system prompt, then this
+  file, with the system breakpoint on the last stable block (tools travel as a
+  separate request parameter; where the provider places them in the cached
+  prefix is the API's business, not this code's) — there is a second, rolling one on the latest message, which
   `CLAUDE.md` explains. Reordering the prefix, or putting anything volatile in
   front of its breakpoint, silently costs money rather than failing.
 

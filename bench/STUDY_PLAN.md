@@ -6,7 +6,7 @@ states, and conflating them would overstate what exists:
 - **The funded study RAN** on 2026-10-05. 10 SWE-bench Lite instances, one
   attempt per instance, `claude-haiku-4-5-20251001`, `--max-calls 60
   --max-cost 0.75`, local grading backend. Agent 5/10 vs agentless 1/10,
-  4 discordant pairs all favouring the agent, $2.7432 over 604 calls including
+  4 discordant pairs all favouring the agent, $2.4892 over 588 calls including
   the canary. Exact
   McNemar two-sided p = 0.125 — not significant, and the floor this design can
   reach. Results, the 10 exclusions with their measured causes, and **its

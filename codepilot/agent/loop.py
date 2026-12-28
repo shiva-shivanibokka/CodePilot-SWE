@@ -19,7 +19,7 @@ from codepilot.agent.interrupt import InterruptChannel
 from codepilot.agent.prompts import LOOP_SYSTEM
 from codepilot.context import Conversation
 from codepilot.events import EventType
-from codepilot.llm import LLMClient
+from codepilot.llm import AbortRun, LLMClient
 from codepilot.permissions import Budget, BudgetExceeded
 from codepilot.tools import ToolContext, execute, schemas
 
@@ -106,7 +106,22 @@ class AgentLoop:
 
             # --- compact if the conversation has outgrown the window ---------
             if self.convo.needs_compaction():
-                if await self.convo.compact(self.client, self.tools):
+                try:
+                    compacted = await self.convo.compact(self.client, self.tools)
+                except AbortRun:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - housekeeping, not the work
+                    # Compaction is a model call and can fail on its own. It
+                    # used to propagate and kill the turn, discarding
+                    # everything the agent had done (D50). The worst it should
+                    # cost is a turn that runs uncompacted.
+                    compacted = False
+                    events.emit(
+                        EventType.THINKING,
+                        f"could not compact the conversation ({type(exc).__name__}); "
+                        "continuing uncompacted",
+                    )
+                if compacted:
                     events.emit(
                         EventType.THINKING,
                         "compacted the earlier conversation to stay within the window",
@@ -190,14 +205,28 @@ class AgentLoop:
             # --- run the tools it asked for ---------------------------------
             results = []
             for call in reply.tool_calls:
-                results.append(await execute(self.ctx, call))
-                if call.name in ("edit_file", "write_file"):
+                result = await execute(self.ctx, call)
+                results.append(result)
+                if call.name in ("edit_file", "write_file") and not result.get("is_error"):
+                    # A refused edit -- a stale read, a blocked test file --
+                    # is not an edit. Listing it anyway reported files as
+                    # touched that were never written (D50).
                     path = call.arguments.get("path")
                     if path and path not in edited:
                         edited.append(path)
                 # Between tool calls is the only safe place to notice a stop.
                 if self.interrupts.stop_requested:
                     break
+            if len(results) < len(reply.tool_calls):
+                # Every tool_use needs a tool_result or the next request is a
+                # 400 and the run aborts (D50). A stop leaves the rest
+                # unexecuted, so they are answered as not run.
+                for call in reply.tool_calls[len(results):]:
+                    results.append(Conversation.tool_result(
+                        call.id,
+                        "Not run: the session was interrupted before this call.",
+                        is_error=True,
+                    ))
             self.convo.tool_results(results)
 
             if self.ctx.finished:

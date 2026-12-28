@@ -35,17 +35,29 @@ CANARY = Path(__file__).resolve().parent / "results" / "haiku-study" / "canary.j
 # these two came to be reported as one number; they are separate stops.
 CEILINGS = frozenset({"budget", "step limit"})
 
+#: The two arms being compared. The harness also writes rows tagged
+#: `environment` and `aborted`, which carry an `instance_id` and an `arm` and
+#: so used to pass the "is this a result?" filter (D50).
+ARMS = frozenset({"agent", "agentless"})
+
 
 def load_rows(path: Path) -> list[dict]:
     """Result rows only, skipping the run's configuration header line."""
     rows = []
+    run = 0
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
         row = json.loads(line)
-        if row.get("instance_id") and row.get("arm"):
-            rows.append(row)
+        if not row.get("instance_id") or row.get("arm") not in ARMS:
+            # A configuration header starts a new run. `bench.run` appends, so
+            # one file can hold several, and the arms have to be paired within
+            # a run rather than across the file (D50).
+            if row.get("arm") == "config":
+                run += 1
+            continue
+        rows.append({**row, "_run": run})
     return rows
 
 
@@ -57,18 +69,57 @@ def _stops(row: dict) -> list[str]:
     return list(sb) if isinstance(sb, list) else [sb]
 
 
+def absorbed(rows: list[dict]) -> dict[str, dict]:
+    """Per instance, the agentless spend an agent row double-counted.
+
+    The harness read each arm's spend by tag *prefix*, and `<instance>:agent`
+    is a prefix of `<instance>:agentless`. So an agent row that ran after the
+    agentless arm absorbed its calls, cost and tokens (D50). The signature is
+    unmistakable: four agent rows in this study report 62 model calls under a
+    60-call ceiling.
+
+    The subtraction is exact, not an estimate -- the absorbed amount is the
+    agentless row of the same instance, which is recorded correctly -- and the
+    corrected total agrees with the spend ledger to the cent.
+
+    `spent(..., exact=True)` fixes the cause. This repairs the rows already
+    written, which no rerun can revisit without paying for the study again.
+
+    Keyed by (run, instance): a results file can hold more than one run, and
+    only the agent row of the *same* run absorbed that run's agentless spend.
+    """
+    by_run: dict[tuple, dict[str, dict]] = {}
+    for row in rows:
+        if row.get("arm") in ARMS:
+            key = (row.get("_run", 0), row["instance_id"])
+            by_run.setdefault(key, {})[row["arm"]] = row
+    out: dict[tuple, dict] = {}
+    for key, arms in by_run.items():
+        agent, agentless = arms.get("agent"), arms.get("agentless")
+        if agent and agentless and (agent.get("arm_order") or [None])[0] == "agentless":
+            out[key] = agentless
+    return out
+
+
 def spend(rows: list[dict]) -> dict:
     """Priced spend and model calls, totalled and split by arm.
 
-    Every figure comes from the rows' own `cost_usd` and `model_calls`. Nothing
-    is read from a ledger, a log or an environment outside this repository.
+    Every figure comes from the rows' own `cost_usd` and `model_calls`, with
+    the double-counted agentless spend removed (see `absorbed`). Nothing is
+    read from a ledger, a log or an environment outside this repository.
     """
     out = {"usd": 0.0, "calls": 0, "by_arm": {}}
+    double = absorbed(rows)
     for row in rows:
         arm = row["arm"]
         a = out["by_arm"].setdefault(arm, {"usd": 0.0, "calls": 0, "n": 0})
         usd = row.get("cost_usd") or 0.0
         calls = row.get("model_calls") or 0
+        key = (row.get("_run", 0), row["instance_id"])
+        if arm == "agent" and key in double:
+            other = double[key]
+            usd -= other.get("cost_usd") or 0.0
+            calls -= other.get("model_calls") or 0
         a["usd"] += usd
         a["calls"] += calls
         a["n"] += 1
@@ -139,10 +190,17 @@ def load_pairs(path: Path) -> dict[str, dict[str, bool]]:
             continue
         row = json.loads(line)
         iid, arm = row.get("instance_id"), row.get("arm")
-        if not iid or not arm:
+        if not iid or arm not in ARMS:
+            continue
+        if row.get("infra_error"):
+            # The harness's own rule: "an outage is not a result, and it is
+            # excluded from scoring". `resolved` is forced False on these
+            # rows, so counting them entered an outage into the paired test as
+            # a loss (D50). A later row for the same arm supersedes it.
+            pairs.setdefault(iid, {}).pop(arm, None)
             continue
         pairs.setdefault(iid, {})[arm] = bool(row.get("resolved"))
-    return pairs
+    return {iid: arms for iid, arms in pairs.items() if arms}
 
 
 def exact_mcnemar_two_sided(b: int, c: int) -> float:

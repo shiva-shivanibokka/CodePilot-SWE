@@ -41,13 +41,17 @@ WORKDIR = "/testbed"
 
 def _swebench():
     """The official functions, imported only when grading."""
+    # First: the stubs exist so that importing swebench does not require
+    # `datasets` or `modal`. Importing swebench above this line meant the
+    # stubs were installed too late to help and the import failed outright,
+    # so the official grader could not run at all (D50).
+    from codepilot.bench import swebench_compat  # noqa: F401, I001 - order matters
+
     from swebench.harness.constants import CONTAINER_PATCH_FILE
     from swebench.harness.docker_utils import copy_to_container, exec_run_with_timeout
     from swebench.harness.grading import get_eval_report
     from swebench.harness.run_evaluation import GIT_APPLY_CMDS
     from swebench.harness.utils import make_test_spec
-
-    from codepilot.bench import swebench_compat  # noqa: F401 - stubs datasets/modal
 
     return {
         "CONTAINER_PATCH_FILE": CONTAINER_PATCH_FILE,

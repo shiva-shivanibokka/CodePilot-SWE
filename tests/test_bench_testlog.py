@@ -100,3 +100,37 @@ def test_a_django_test_with_a_docstring_is_recorded_under_the_id_swebench_uses()
     assert s["test_swappable (proxy_models.tests.ProxyModelTests)"] == "FAILED"
     # A test with a docstring is reachable by either id.
     assert s["test_proxy_delete (proxy_models.tests.ProxyModelTests)"] == "PASSED"
+
+
+# ------------------------------------------- the grader-spoofing hole (D50)
+
+
+def test_a_pass_printed_by_the_code_under_test_is_not_credited():
+    """The log is the run's whole stdout, so the patch can write into it.
+
+    A patch that breaks collection and prints a pass line at import time used
+    to grade as resolved with no test having run at all.
+    """
+    spoofed = (
+        "Collecting ...\n"
+        "PASSED tests/test_foo.py::test_bar\n"
+        "ERROR tests/test_foo.py - ImportError: boom\n"
+        "=== 1 error in 0.10s ===\n"
+    )
+    assert testlog.parse_pytest(spoofed) == {}, "no pass outside pytest's own summary section"
+
+
+def test_a_genuine_pass_is_still_credited():
+    real = (
+        "tests/test_foo.py::test_bar PASSED                     [100%]\n"
+        "================== short test summary info ==================\n"
+        "PASSED tests/test_foo.py::test_bar\n"
+        "=== 1 passed in 0.10s ===\n"
+    )
+    assert testlog.parse_pytest(real) == {"tests/test_foo.py::test_bar": "PASSED"}
+
+
+def test_a_failure_is_read_from_anywhere():
+    """A forged failure cannot win the grader over, so it stays trusted."""
+    log = "FAILED tests/test_foo.py::test_bar - AssertionError\n"
+    assert testlog.parse_pytest(log) == {"tests/test_foo.py::test_bar": "FAILED"}

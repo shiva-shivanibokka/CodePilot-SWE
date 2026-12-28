@@ -65,10 +65,19 @@ What carries figures, and how each one goes stale:
   only after you have satisfied yourself the new figure is right.
 * `docs/MERGE_DECISIONS.md` — but see the trap below
 
-The drift figures are a separate family with a separate source: `python -m
-bench.drift` re-derives them, and `tests/test_drift.py` pins them. They appear
-in `bench/drift.py`'s own docstring and in D49. They do not come from
-`analyze_study` and will not change when the study numbers do.
+The drift figures are a second family, derived differently from the **same
+file**: `python -m bench.drift` reads `bench/results/haiku-study/main.jsonl`,
+just as `analyze_study` does. It re-derives them and `tests/test_drift.py`
+pins them; they appear in `bench/drift.py`'s own docstring and in D49. An
+earlier version of this line said they were insulated from the study data and
+would not move with it. They would: change that JSONL and the tool-call count,
+the repeat count and the per-attempt figures all change, and the drift tests
+fail alongside the study ones. Reconcile both families after any study change.
+
+These two skill files are carriers too. `spend-money` quotes the study and
+canary totals and D48's superseded figure; this file quotes `p = 0.1250`. The
+list above omitted them, which is the very failure this skill exists to catch
+(D50).
 
 ## Regenerate the replay data, which no test covers
 

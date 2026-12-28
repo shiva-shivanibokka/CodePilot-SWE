@@ -387,7 +387,7 @@ async def _run_arm(env: BenchEnv, instance: dict, arm: str, cfg: ArmConfig, clie
         chosen_diff, basis, selected, votes, cand_info = "", "no candidates", "", 0, []
 
     if hasattr(client, "spent"):
-        recorded = client.spent(tag)
+        recorded = client.spent(tag, exact=True)
         spend.usage, spend.cost_usd = recorded.usage, recorded.cost_usd
         spend.calls, spend.unpriced_calls = recorded.calls, recorded.unpriced_calls
         unsettled = recorded.unsettled_usd

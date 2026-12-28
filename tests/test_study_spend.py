@@ -30,30 +30,49 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_the_main_run_cost_and_call_count_are_what_the_jsonl_says():
     s = spend(load_rows(STUDY))
-    assert s["calls"] == 560
-    assert round(s["usd"], 4) == 2.5165
-    # The per-arm figures the README's table already quotes, which were right.
-    assert s["by_arm"]["agent"]["calls"] == 542
-    assert round(s["by_arm"]["agent"]["usd"], 3) == 2.254
+    assert s["calls"] == 546
+    assert round(s["usd"], 4) == 2.2959
+    assert s["by_arm"]["agent"]["calls"] == 528
+    assert round(s["by_arm"]["agent"]["usd"], 4) == 2.0329
     assert s["by_arm"]["agentless"]["calls"] == 18
     assert round(s["by_arm"]["agentless"]["usd"], 3) == 0.263
 
 
 def test_the_canary_cost_and_call_count_are_what_the_jsonl_says():
     s = spend(load_rows(CANARY))
-    assert s["calls"] == 44
-    assert round(s["usd"], 4) == 0.2267
+    assert s["calls"] == 42
+    assert round(s["usd"], 4) == 0.1933
 
 
-def test_the_study_total_including_the_canary_is_2_7432_over_604_calls():
-    """The figure the write-up must quote.
+def test_the_study_total_including_the_canary_is_2_4892_over_588_calls():
+    """The figure the write-up must quote, and the one D48 removed.
 
-    $2.4892 over 588 calls appears in no data file in this repository, and is
-    lower than the main run alone ($2.5165), so it cannot be a superset total.
+    The raw rows sum to $2.7432 over 604, but 16 of those calls and $0.2540 of
+    that cost are the agentless arm counted a second time inside an agent row
+    (see `absorbed`). D48 read the row sums as truth and replaced the correct
+    $2.4892 over 588 with them; the spend ledger on the machine that ran the
+    study holds exactly 588 settled rows totalling $2.4892 (D50).
     """
     s = spend(load_rows(STUDY) + load_rows(CANARY))
-    assert s["calls"] == 604
-    assert round(s["usd"], 4) == 2.7432
+    assert s["calls"] == 588
+    assert round(s["usd"], 4) == 2.4892
+
+
+def test_four_agent_rows_report_more_calls_than_the_ceiling_allowed():
+    """The signature of the bug, kept as the thing that gave it away.
+
+    `max_calls` was 60. A row reporting 62 is arithmetically impossible unless
+    something else was added to it, and every such row is an instance where the
+    agentless arm ran first.
+    """
+    import json
+
+    over = [
+        row for row in (json.loads(x) for x in STUDY.read_text(encoding="utf-8").splitlines() if x.strip())
+        if row.get("arm") == "agent" and (row.get("model_calls") or 0) > 60
+    ]
+    assert len(over) == 4
+    assert all((row.get("arm_order") or [None])[0] == "agentless" for row in over)
 
 
 def test_the_arms_sum_to_the_main_total():
@@ -137,3 +156,36 @@ def test_the_baseline_resolved_one_of_the_six_it_actually_submitted():
     submitted = [r for r in rows if r.get("submitted")]
     assert len(submitted) == 6
     assert sum(1 for r in submitted if r.get("resolved")) == 1
+
+
+# ------------------------------------------------- the tag-collision bug (D50)
+
+
+def test_one_arms_tag_is_a_prefix_of_the_others():
+    """The shape of the bug, stated so it cannot come back quietly.
+
+    `<instance>:agent` is a prefix of `<instance>:agentless`. A prefix read of
+    the agent arm therefore absorbed the agentless arm's spend whenever the
+    agentless arm had already run, which inflated the published study totals
+    by 16 calls and $0.2540.
+    """
+    assert "django__django-15814:agentless".startswith("django__django-15814:agent")
+
+
+def test_an_exact_tag_read_does_not_absorb_the_other_arm():
+    from codepilot.llm import LLMClient, TagSpend, Usage
+
+    client = LLMClient.__new__(LLMClient)
+    client._spend = {
+        "i:agent": TagSpend(usage=Usage(), cost_usd=0.30, calls=3),
+        "i:agentless": TagSpend(usage=Usage(), cost_usd=0.20, calls=2),
+    }
+
+    exact = client.spent("i:agent", exact=True)
+    assert (exact.calls, round(exact.cost_usd, 4)) == (3, 0.30), "the agent arm alone"
+
+    whole = client.spent("i:")
+    assert (whole.calls, round(whole.cost_usd, 4)) == (5, 0.50), "both arms, by design"
+
+    absorbed = client.spent("i:agent")
+    assert absorbed.calls == 5, "the prefix read is what produced the inflated figures"

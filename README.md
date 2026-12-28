@@ -15,17 +15,17 @@ tools — beats a fixed, tool-free pipeline on real GitHub issues.
 **What has been measured, and what has not.** The agent's design choices were
 measured on CodePilot's own 20-task suite (below). The SWE-bench comparison has
 now been run **as a funded pilot**, not as the full design: 10 SWE-bench Lite
-instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.7432 over
-604 calls** including the canary ($2.5165 over 560 for the study itself).
+instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.4892 over
+588 calls** including the canary ($2.2959 over 546 for the study itself).
 Results and every caveat are in
 [`bench/results/haiku-study/RESULTS.md`](bench/results/haiku-study/RESULTS.md).
 
 | | agent | agentless |
 |---|---|---|
 | resolved | **5 / 10** | **1 / 10** |
-| model calls | 542 | 18 |
-| cost | $2.254 | $0.263 |
-| cost per resolution | $0.45 | $0.26 |
+| model calls | 528 | 18 |
+| cost | $2.033 | $0.263 |
+| cost per resolution | $0.41 | $0.26 |
 
 All **4 discordant pairs favour the agent and 0 favour the baseline** — there
 was no instance the baseline resolved and the agent did not.
@@ -312,7 +312,7 @@ before the committed rows (MERGE_DECISIONS D23, D24).
 **The funded pilot ran** on 2026-10-05: 10 Lite instances, one attempt each,
 `claude-haiku-4-5-20251001`, `--max-calls 60 --max-cost 0.75` per attempt,
 local grading backend. Agent **5/10** vs agentless **1/10**, 4–0 on discordant
-pairs, $2.7432 over 604 calls including the canary. Exact McNemar two-sided **p = 0.125** (not
+pairs, $2.4892 over 588 calls including the canary. Exact McNemar two-sided **p = 0.125** (not
 significant, and the floor for this design); bootstrap 95% CI for the paired
 difference **[+0.100, +0.700]** around a point estimate of +0.400
 (`python -m bench.analyze_study`). Full write-up, the 10 exclusions with their
@@ -395,7 +395,7 @@ times that if instances are harder and a stronger model works longer than the
 ## Development
 
 ```bash
-pytest -q          # 444 passed, 1 skipped (the opt-in Docker test); no key, no network
+pytest -q          # 464 passed, 1 skipped (the opt-in Docker test); no key, no network
 ruff check .
 python -m codepilot.doctor
 ```

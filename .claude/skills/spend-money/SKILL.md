@@ -15,8 +15,10 @@ Know what the tests do and do not cover before trusting those commands.
 That covers the harness check, both dry runs, the canary and the main run —
 five commands. The rest of the runbook is unchecked: the image-listing
 `python -c`, the `docker pull`, the ledger read in step 5, and
-`--break-stale-lock` in step 7. The plan's own sentence, "Every command below
-is run exactly as written by `tests/test_runbook.py`", overstates this. Two of
+`--break-stale-lock` in step 7. The plan's own sentence begins "Every command
+below is run exactly as written by `tests/test_runbook.py`, against a fake
+model client, …" — the rest of it describes what the test checks, and does not
+rescue the word *every*. Two of
 those unchecked commands are reproduced below, so read them before running
 them.
 
@@ -30,11 +32,25 @@ to stop, and the things that look like faults and are not.
   cannot raise the cap past it by passing a bigger number.
 * **The ledger** reserves every request at its worst case *before* sending it,
   inside one transaction, so the recorded total can never pass the cap.
-* **`Budget`** enforces the per-attempt caps — `--max-cost`, `--max-calls`,
-  `--max-tokens`, `--max-prompt-tokens`, `--max-output-tokens`. This layer is
-  *post-hoc*: it records actual spend and then raises, so a single attempt can
-  overshoot `--max-cost` by one call. Its `spent_usd` is also a lower bound
-  whenever a call could not be priced.
+* **`Budget`** enforces three per-attempt caps and only three —
+  `max_usd` (`--max-cost`), `max_turns` (`--max-calls`) and `max_tokens`
+  (`--max-tokens`). This layer is *post-hoc*: it records actual spend and then
+  raises, so a single attempt can overshoot `--max-cost`. The loop checks the
+  budget once per step and two billed calls can follow — a compaction summary
+  and the step's own request — so the overshoot is up to **two** calls, which
+  is what `estimate.worst_case_design` models. Its `spent_usd` is a lower
+  bound whenever a call could not be priced.
+* **`--max-prompt-tokens` is not a `Budget` cap and is not post-hoc.** It is an
+  `LLMClient` attribute checked *before the request leaves*: the prompt is
+  estimated and, if it is over, the call is refused with "not sent". That is
+  the mechanism behind one of the study's baseline non-submissions.
+* **`--max-output-tokens` is not a cap at all.** It is passed through as each
+  request's `max_tokens`, governing reply length in both arms. Nothing
+  enforces it as a ceiling, because there is nothing to enforce.
+
+Two of these were wrong in an earlier version of this file, which attributed
+all five to `Budget` and called the prompt bound post-hoc when it is the one
+check that happens first (D50).
 
 So "reserved before it is sent" is true of the ledger, not of every cap.
 
@@ -95,8 +111,11 @@ for — see the next section, which is not the free lunch it looks like.
 
 A cache *hit* costs nothing: it returns a reply at `cost_usd` zero with no
 reservation. But the key is a hash over the request parameters, so any change
-to the prompt, the tool schemas, the model or the caps misses — and **a miss
-falls through and pays full price.**
+to the prompt, the tool schemas, the model or `--max-output-tokens` misses —
+and **a miss falls through and pays full price.** The spend caps are *not* in
+the key: `--max-cost`, `--max-total-usd`, `--max-calls` and
+`--max-prompt-tokens` never reach the request, so changing any of them is a
+cache hit, not a miss.
 
 `bench/.cache/` is gitignored and does not exist in this checkout. The study's
 cache is gone. So on this machine `--response-cache` buys nothing today, and
@@ -108,17 +127,33 @@ relying on it.
 The ledger answers "may I spend more?". The committed JSONL answers "what did
 this cost?". They are different numbers and not interchangeable.
 
-Confusing them has already produced a published error. D48's first finding was
-a spend total of **$2.4892 over 588 calls** in three documents, which the
-result rows do not produce — they sum to $2.5165 over 560 for the study and
-$2.7432 over 604 including the canary. D48 says the figure was "almost
-certainly read off the local SQLite spend ledger, which is not in the
-repository", and the ledger on this machine does read exactly $2.4892 over 588
-rows. Since it sits outside the repository, no reader can reproduce that
-evidence, which is why D48 hedges and so should you.
+Confusing them has already produced a published error **in both directions**,
+and the second one is the more instructive.
 
-Any number that will be published comes out of `python -m bench.analyze_study`,
-never out of the ledger. See the `re-derive-numbers` skill.
+D48 found **$2.4892 over 588 calls** published in three documents and could not
+reproduce it from the result rows, which summed to $2.7432 over 604. It
+reasoned that the figure had been "almost certainly read off the local SQLite
+spend ledger, which is not in the repository", and replaced it with the row
+sums.
+
+The ledger figure was right. The rows were inflated: each arm's spend was read
+by tag *prefix*, and `<instance>:agent` is a prefix of
+`<instance>:agentless`, so an agent row that ran second absorbed the other
+arm's calls and cost. Four agent rows reported 62 model calls under a 60-call
+ceiling. D48 took an unreproducible-but-correct number and replaced it with a
+reproducible-but-wrong one, then pinned the wrong one with tests (D50).
+
+The lesson is not "trust the ledger". It is that **"I cannot reproduce this"
+and "this is wrong" are different findings**, and the gap between them is
+where you check the measuring instrument rather than the measurement. A figure
+that disagrees with your derivation may be telling you your derivation is
+broken. Look for an impossibility — a count above its own ceiling — before you
+conclude the document is at fault.
+
+Any number that will be published still comes out of
+`python -m bench.analyze_study`, never out of the ledger; `analyze_study` now
+subtracts the double-counted spend and agrees with the ledger to the cent. See
+the `re-derive-numbers` skill.
 
 ## When a run dies
 

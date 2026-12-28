@@ -48,22 +48,54 @@ _DJANGO_OUTCOME = {
 }
 
 
+#: pytest's own `-rA` report header. Everything after it is pytest speaking;
+#: everything before it may be the code under test speaking.
+_SUMMARY_HEADER = re.compile(r"^=+\s*short test summary info\s*=+$")
+
+#: Statuses a patch would want to forge.
+_PASSING = (PASSED, XPASS)
+
+
 def parse_pytest(log: str) -> dict[str, str]:
-    """node id -> status. A summary line overrides a verbose line for the same
-    id, because the summary is written after teardown errors are known."""
+    """node id -> status, from a `-rA -v` run.
+
+    A summary line overrides a verbose line for the same id, because the
+    summary is written after teardown errors are known.
+
+    **A pass is credited only from pytest's own summary section.** The log is
+    the test run's whole stdout and stderr, so the code being graded can print
+    into it -- and a line like `PASSED tests/t.py::test_x`, printed at import
+    time, used to be taken as authority. A patch could print itself resolved
+    while no test ran at all (D50). Failures are still read from anywhere: a
+    forged failure cannot win the grader over, so trusting one is safe.
+    """
     statuses: dict[str, str] = {}
     summary: dict[str, str] = {}
+    in_summary = False
     for raw in log.splitlines():
         line = _ANSI.sub("", raw).rstrip()
+        if _SUMMARY_HEADER.match(line):
+            in_summary = True
+            continue
         m = _SUMMARY.match(line)
         if m:
-            summary[m.group("id").strip()] = m.group("status")
+            if in_summary:
+                summary[m.group("id").strip()] = m.group("status")
+            elif m.group("status") not in _PASSING:
+                statuses.setdefault(m.group("id").strip(), m.group("status"))
             continue
         m = _VERBOSE.match(line)
         if m:
             statuses[m.group("id").strip()] = m.group("status")
     statuses.update(summary)
-    return statuses
+    # A pass that pytest's own section does not corroborate is not a pass. It
+    # is dropped rather than inverted: `judge` reads a required id that never
+    # reported as a failure, which is the honest reading of "we cannot tell".
+    return {
+        node: status
+        for node, status in statuses.items()
+        if status not in _PASSING or node in summary
+    }
 
 
 def parse_django(log: str) -> dict[str, str]:

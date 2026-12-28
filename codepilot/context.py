@@ -196,7 +196,10 @@ class Conversation:
             return False
 
         cut = self._safe_cut(len(self.messages) - KEEP_RECENT)
-        if cut <= 0:
+        if cut <= 0 or cut >= len(self.messages):
+            # `_safe_cut` walks forward past tool results, so a long unbroken
+            # run of them can carry it to the end. Compacting there would
+            # summarise everything and keep nothing (D50).
             return False
 
         old, recent = self.messages[:cut], self.messages[cut:]
@@ -220,6 +223,16 @@ class Conversation:
         )
         self.usage = self.usage + reply.usage
         self.last_compaction_reply = reply
+        if not reply.text.strip() or reply.stop_reason == "max_tokens":
+            # The summary is the only record of the older half, so an empty or
+            # truncated one must not replace it. A thinking-heavy model can
+            # spend the whole 2048 on reasoning and return no text at all;
+            # accepting that silently erased what the agent had already tried
+            # and still reported a successful compaction (D50). Not compacting
+            # is the safe failure: the caller sees False and carries on with
+            # the full history, and the prompt bound refuses the request if it
+            # genuinely cannot fit.
+            return False
         self.messages = [
             {
                 "role": "user",

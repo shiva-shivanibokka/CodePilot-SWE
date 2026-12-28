@@ -18,8 +18,8 @@
   "agent": {
    "resolved": 5,
    "runs": 10,
-   "model_calls": 542,
-   "cost_usd": 2.253544
+   "model_calls": 528,
+   "cost_usd": 2.032912
   }
  },
  "instances": [
@@ -49,8 +49,8 @@
      "stopped_by": [
       "budget"
      ],
-     "cost_usd": 0.325708,
-     "model_calls": 62,
+     "cost_usd": 0.274132,
+     "model_calls": 60,
      "wall_seconds": 257.4,
      "transcript_events": 161,
      "changed_lines": 158,
@@ -92,8 +92,8 @@
      "stopped_by": [
       "step limit"
      ],
-     "cost_usd": 0.220555,
-     "model_calls": 62,
+     "cost_usd": 0.17693,
+     "model_calls": 60,
      "wall_seconds": 190.7,
      "transcript_events": 157,
      "changed_lines": 283,
@@ -178,8 +178,8 @@
      "stopped_by": [
       "budget"
      ],
-     "cost_usd": 0.261819,
-     "model_calls": 62,
+     "cost_usd": 0.246213,
+     "model_calls": 60,
      "wall_seconds": 251.0,
      "transcript_events": 171,
      "changed_lines": 9,
@@ -221,8 +221,8 @@
      "stopped_by": [
       "finished"
      ],
-     "cost_usd": 0.2313,
-     "model_calls": 62,
+     "cost_usd": 0.212125,
+     "model_calls": 60,
      "wall_seconds": 143.8,
      "transcript_events": 161,
      "changed_lines": 102,
@@ -305,8 +305,8 @@
      "stopped_by": [
       "finished"
      ],
-     "cost_usd": 0.18625,
-     "model_calls": 37,
+     "cost_usd": 0.137215,
+     "model_calls": 35,
      "wall_seconds": 182.4,
      "transcript_events": 102,
      "changed_lines": 19,
@@ -347,8 +347,8 @@
      "stopped_by": [
       "finished"
      ],
-     "cost_usd": 0.131392,
-     "model_calls": 32,
+     "cost_usd": 0.105405,
+     "model_calls": 30,
      "wall_seconds": 92.2,
      "transcript_events": 90,
      "changed_lines": 6,
@@ -431,8 +431,8 @@
      "stopped_by": [
       "finished"
      ],
-     "cost_usd": 0.227085,
-     "model_calls": 57,
+     "cost_usd": 0.211457,
+     "model_calls": 55,
      "wall_seconds": 135.8,
      "transcript_events": 143,
      "changed_lines": 5,
