@@ -1,0 +1,99 @@
+# Working on CodePilot-SWE with Claude Code
+
+**Read `CODEPILOT.md` first.** The project's rules live there in one copy — how
+numbers may be reported, what the safety gates are for, what looks like wrong
+code but is not, and how work is split and reviewed. That file is this repo's
+own agent format: `codepilot/cli.py` loads it into the cached prefix. It is the
+single source and it is not restated here. This file covers only what is
+specific to working in Claude Code: what to run, and what has bitten people.
+
+## Commands
+
+```
+ruff check .
+pytest -q
+python -m codepilot.doctor
+```
+
+That is CI's `test` job, in that order, on Ubuntu and Windows across Python
+3.11 and 3.12. CI also runs a fixtures dry-run
+(`python -m codepilot.bench.suite.runner --dry-run`) and builds two Docker
+images — neither of which these three commands reproduce, so a green local run
+is not a green CI run.
+
+Windows is in the matrix on purpose: the sandbox spawns processes and the
+renderer prints non-ASCII, and both have broken on Windows alone. If you are
+working on this checkout, you are on the awkward platform, which is useful.
+
+`doctor` checks the wiring without spending anything on API calls — the live
+checks are gated off by default. It earned its place in CI by catching two
+things the unit tests missed at the time: a pytest parser that read every `-q`
+run as zero passed, and an undo that staged what it restored. Both now have
+unit tests (`tests/test_pytest_parse.py`, `tests/test_workspace.py`), and
+`doctor`'s own workspace check never inspects the index — so for a staging
+regression today it is the unit test that catches it, not `doctor`. Run
+`doctor` anyway; just do not rely on it for that one.
+
+## Use the project venv, not the base interpreter
+
+There is a `.venv/` in this checkout with `requirements.txt` installed, plus
+`ruff` pinned to the version CI uses — `ruff` is *not* in `requirements.txt`,
+CI installs it separately, so a venv built from requirements alone cannot run
+the lint step. Run the three commands through `.venv/Scripts/python.exe -m ...`
+on Windows.
+
+Why it matters, if you ever run against a bare interpreter instead: four
+modules then fail at *collection* rather than as failures — `test_llm`,
+`test_runbook`, `test_spend_controls`, `test_github_integration`, on `litellm`
+and `github` (PyGithub) — and pytest interrupts the whole run on a collection
+error, so you get no result rather than a falsely green one. Ignore those four
+and eight more still fail, in `test_pricing` and `test_bench_e2e`, on the same
+missing `litellm` reached from the test bodies — some by importing it there,
+the rest through the library's own lazy import, a child interpreter, and a
+package-metadata lookup. Red tests in exactly those
+places mean a missing dependency, not a broken repo, and they cover much of
+the spend and provider surface, which is the part you least want to skip.
+
+## Things worth knowing before changing them
+
+* **Compaction is tuned against the prompt bound, not against the cache.**
+  Compaction has to sit below `--max-prompt-tokens` or the agent can never
+  compact at all — the study set 35,000 under a 50,000 bound. The CLI default
+  in `codepilot/context.py` and the bench default in `codepilot/bench/harness.py`
+  are different numbers; check which path you are changing.
+* **There are two cache breakpoints, not one.** One sits on the last system
+  block; the other is rolling, put on the latest message by
+  `mark_latest_for_cache` in `codepilot/llm.py` for Anthropic only, because on
+  a small system prefix that rolling one is where the caching actually comes
+  from. Compaction leaves the system prefix verbatim, so it cannot invalidate
+  the system breakpoint — but it rewrites the message prefix, so it does
+  invalidate the rolling one. `Conversation.compact`'s docstring says "the
+  cache survives", which is true only of the system half.
+* **Use `Conversation.cache_report()`** rather than reading one response's token
+  counts. An invalidated prefix costs several times more and reports nothing,
+  so zero cache hits is not by itself evidence of anything.
+* **`-q` output parsing** has been wrong before, reading every `-q` run as zero
+  passed. If you touch `codepilot/sandbox/pytest_parse.py`, test it against
+  real `-q` output from this machine, not a hand-written sample.
+* **Stage named paths, not `git add -A`.** The *default* `--out` and the
+  response cache are gitignored, and bench checkouts are made under the OS temp
+  directory rather than in the tree — but a run written to a named path under
+  `bench/results/` is tracked on purpose, which is how the committed studies
+  got there. So the hazard is the reverse of the usual one: it is not that
+  `-A` sweeps up junk, it is that results are meant to be committed
+  deliberately, one study at a time.
+
+## Review
+
+Adversarial review after each component, as `CODEPILOT.md` sets out. The part
+specific to working here: check a claim against the file it cites, not against
+the commit message that introduced it. This project has already had published
+figures restated from analysis instead of re-derived from the artefacts. An
+outside audit checked the write-up against the committed JSONL and confirmed
+four: a spend total that three documents agreed on and the result rows did not
+add up to, a miscounted step ceiling, an inverted failure split, and an
+undisclosed baseline that submitted nothing at all on four of its ten
+instances. Before that, a test count where the decision log
+and the README had drifted apart and neither was current.
+`docs/MERGE_DECISIONS.md` records both episodes. Re-derive from the
+results file.

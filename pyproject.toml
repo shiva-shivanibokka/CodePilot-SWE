@@ -14,7 +14,9 @@ ignore = ["E501"]
 [tool.ruff]
 line-length = 100
 # Fixture repositories are input data for the eval harness, not this
-# project's source. One of them ships a deliberate bug.
+# project's source. The fixture itself is correct code -- the one task that
+# plants a bug in it does so at runtime, through `mutate` in
+# codepilot/bench/suite/tasks.py.
 exclude = ["codepilot/bench/suite/fixtures", "swe"]
 
 [tool.ruff.lint.isort]
