@@ -101,6 +101,11 @@ async def test_both_arms_resolve_through_the_real_harness(task):
     assert agent.changed_lines == 2
     assert agent.cost_usd == pytest.approx(0.001 * len(AGENT_FIXES))
     assert agent.cache_read_tokens == 500 * len(AGENT_FIXES)
+    # Reaches the row from the attempt's conversation (D49). This scripted run
+    # is far too short to compact, so zero is the right answer here; that the
+    # counter rises is pinned in tests/test_context.py.
+    assert agent.compactions == 0
+    assert agentless.compactions == 0, "an arm with no conversation reports zero"
     assert "calc.py" in agent.diff and "tests/" not in agent.diff
 
     assert agentless.resolved, agentless.grade

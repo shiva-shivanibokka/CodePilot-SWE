@@ -128,6 +128,37 @@ def test_a_cut_on_an_assistant_message_is_left_where_it_is():
 
 
 @pytest.mark.asyncio
+async def test_the_compaction_count_is_readable_and_starts_at_zero():
+    """The bench records this per attempt, so it has to survive the compaction.
+
+    It was counted in memory and discarded before D49, which is why the
+    committed study cannot say whether compaction ever ran.
+    """
+    convo = Conversation(system_prompt="SYS")
+    assert convo.compactions == 0
+
+    for i in range(40):
+        convo.user(f"message {i}")
+    client = StubClient()
+
+    assert await convo.compact(client) is True
+    assert convo.compactions == 1
+
+    for i in range(40):
+        convo.user(f"later message {i}")
+    assert await convo.compact(client) is True
+    assert convo.compactions == 2
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_that_does_nothing_is_not_counted():
+    convo = Conversation(system_prompt="SYS")
+    convo.user("only one turn")
+    assert await convo.compact(StubClient()) is False
+    assert convo.compactions == 0
+
+
+@pytest.mark.asyncio
 async def test_compaction_of_a_tool_heavy_session_leaves_no_dangling_result():
     convo = _tool_conversation()
     await convo.compact(StubClient())

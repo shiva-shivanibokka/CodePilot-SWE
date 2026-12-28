@@ -65,6 +65,11 @@ What carries figures, and how each one goes stale:
   only after you have satisfied yourself the new figure is right.
 * `docs/MERGE_DECISIONS.md` — but see the trap below
 
+The drift figures are a separate family with a separate source: `python -m
+bench.drift` re-derives them, and `tests/test_drift.py` pins them. They appear
+in `bench/drift.py`'s own docstring and in D49. They do not come from
+`analyze_study` and will not change when the study numbers do.
+
 ## Regenerate the replay data, which no test covers
 
 ```bash

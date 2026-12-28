@@ -1658,3 +1658,105 @@ from analysis instead of re-derived from the artefacts. That is the same pattern
 this repository recorded once before -- everything mechanically re-derivable was
 exact, everything that required counting was not. The response is the same: move
 the number into code and pin it.
+
+## D49. Drift measured, after the first attempt at measuring it was wrong
+
+Yatin's brief names drift in long sessions. This repository had the mechanism
+and no measurement of it. The first attempt produced a figure that review took
+apart, and the correction is most of what this entry is for.
+
+**What the first attempt claimed.** 36 byte-identical repeated tool calls out
+of 521, cut to 15 after excluding repeats where a `write_file` or `edit_file`
+had touched the same path in between -- `read_file` 11, `write_file` 3,
+`run_command` 1 -- and, as the one qualitative claim, that the three
+`write_file` repeats "rewrote content the agent had already written, with
+nothing having changed in between".
+
+**Four things were wrong with it.**
+
+*The argument records are truncated, and the measurement rested on them.*
+`transcript_of` stores `str(arguments)[:300]`. For `write_file` the file's
+whole content is inside those arguments, so **all 40** are cut off at the cap,
+as are all 22 `edit_file`, 22 of 203 `run_command`, and every `propose_plan`
+and `finish`. "Byte-identical arguments" meant "the first 300 characters
+agree". 4 of the 15 survivors rested entirely on truncated records.
+
+*The qualitative claim was false, and the transcript says so one row below the
+call the module was reading.* In `django__django-15814` the two `write_file`
+calls to the same path return `Created ... (28 lines)` and `Updated ...
+(47 lines)`. Different content, and a test run in between whose output is what
+prompted the rewrite. The same holds for the other two. `repeats()` read only
+`tool_call` items and never looked at the `tool_result` sitting beneath each
+one. The claim that "the transcript does not record the model's reason" was
+wrong too -- in all three cases the model stated its reason in the transcript.
+
+*The exclusion rule never fired as documented.* `_path_of` used
+`ast.literal_eval`, which cannot parse a truncated repr, so it returned `None`
+for every truncated call -- and `None` makes `_changed_between` treat *any*
+edit as a change. All 21 removals came from that fallback. Not one was the
+same-path exclusion the docstring described. The path is recoverable: the repr
+puts `path` first, so a prefix match reads it from all 63 write/edit calls.
+Fixing that alone moved the figure to 11, because **5 of the 11 reported
+`read_file` repeats did have an edit to the same path in between** and were
+reported only because the parse failed.
+
+*The stated justification for the exclusion was also wrong.* "Read-before-write
+means a read after a write is required" -- it does not. `Workspace.write` and
+`.edit` both refresh the read ledger with the new hash, so a later edit needs
+no fresh read. The harness forces a re-read only when something changes a file
+behind its back. Excluding those repeats is still the conservative choice; the
+mechanism offered for it was invented.
+
+**What the measurement says now.** Restricted to tools whose argument records
+are complete -- `read_file` alone, checked rather than assumed, by a test that
+fails if any of them ever hits the cap -- **six repeated reads out of 521 agent
+tool calls, across four of the ten attempts**, four of the six in the second
+half of their attempt, with 11 to 38 calls between a read and its repeat. Each
+is the same file and the same line range, with nothing having edited that path
+in between, and no shell command naming that file in between either. None of
+the byte-identical repeats in this study followed an identical call that had
+errored, so none is a retry -- measured, and pinned by a test, rather than
+assumed.
+
+**Six is a floor on repeated work, and too small to carry a claim about
+long-session behaviour.** It is reported as that and nothing more.
+
+**Compaction is observable now, and almost certainly never ran.** The first
+draft said compaction "is not an event". It emits two -- a `THINKING` note and
+a `COST` row with `purpose="compaction"` -- but `transcript_of` keeps neither,
+and no result row carried a count, so the question could not be answered from
+committed data. `Conversation.compactions` is now a property, `Spend` carries
+it per arm, and `compactions` is a field on the result row, which reaches the
+JSONL through `to_dict`. The agentless arm holds no conversation and reports
+zero by construction. Separately, the cache-read totals put the study's
+attempts at roughly 10-18k tokens of context against a 100,000 default
+threshold, so the honest statement is that **compaction did not run in this
+study**, not that we cannot tell.
+
+**Not covered, precisely.** No test can distinguish the wiring from a constant
+zero. Deleting `spend.compactions += convo.compactions`, or hardcoding
+`compactions=0` at the construction site, is caught by nothing: the scripted
+models run far too short to compact, so every end-to-end assertion is `== 0`.
+That the counter itself rises is pinned in `tests/test_context.py`; that it
+travels from there to a row is not pinned at all. Forcing a compaction in a
+scripted run needs fifteen-plus turns and an extra script per compaction, and
+that test was judged more fragile than the gap is dangerous. The first paid run
+is what will report a non-zero value, and nothing yet proves it will.
+`compact_at` is also absent from the config row, so a future `compactions: 0`
+stays ambiguous between "did not compact" and "threshold unreachable".
+
+**Known blind spot.** Only `write_file` and `edit_file` count as changing a
+file. A shell command that edits or deletes one does not -- and that is exactly
+the case where the harness *does* force a re-read. None of the six is affected,
+checked individually, but the rule is weaker than it looks.
+
+**Scope.** `bench/drift.py` reads `main.jsonl`; the canary's two further
+attempts live in `canary.jsonl` and are not included, which `--study` now makes
+reachable rather than silent.
+
+**Position.** D48 said the failure mode was restating figures instead of
+re-deriving them. This one was worse and the same shape: a number derived
+correctly from a record that did not mean what it was read to mean, with a
+confident story attached to it. The record that falsified the story was one row
+away in the file being parsed. What the review caught, reading the data would
+have caught first.

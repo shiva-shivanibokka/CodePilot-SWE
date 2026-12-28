@@ -79,6 +79,17 @@ class Conversation:
         blocks[-1]["cache_control"] = {"type": "ephemeral"}
         return blocks
 
+    @property
+    def compactions(self) -> int:
+        """How many times this conversation has been compacted.
+
+        Surfaced because a compaction is the moment an agent's own record of
+        what it has already tried stops being verbatim, which is where a long
+        session starts repeating itself. Counted here and reported by the
+        bench so the question is answerable from a result row (D49).
+        """
+        return self._compactions
+
     def cache_report(self) -> str:
         """Whether the prefix is actually being cached, and what it saved.
 

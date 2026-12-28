@@ -81,6 +81,9 @@ class Spend:
     cost_usd: float = 0.0
     calls: int = 0
     unpriced_calls: int = 0
+    #: Compactions across this arm's attempts. Zero for an arm that holds no
+    #: conversation, which is every agentless arm.
+    compactions: int = 0
 
     def add(self, usage: Usage, cost: float | None) -> None:
         self.usage = self.usage + usage
@@ -117,6 +120,7 @@ class InstanceResult:
     cache_write_tokens: int
     wall_seconds: float
     stopped_by: list[str]
+    compactions: int
     changed_lines: int
     diff: str
     backend: str
@@ -242,6 +246,7 @@ async def agent_attempt(env: BenchEnv, client, cfg: ArmConfig, issue: str, attem
                     ),
                     e.data.get("cost_usd"),
                 )
+        spend.compactions += convo.compactions
     return env.diff(), stopped_by, error
 
 
@@ -414,6 +419,7 @@ async def _run_arm(env: BenchEnv, instance: dict, arm: str, cfg: ArmConfig, clie
         cache_write_tokens=spend.usage.cache_write_tokens,
         wall_seconds=round(time.monotonic() - started, 1),
         stopped_by=stopped,
+        compactions=spend.compactions,
         changed_lines=checkout.changed_lines(chosen_diff),
         diff=chosen_diff,
         backend=env.backend,
