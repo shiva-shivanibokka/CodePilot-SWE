@@ -129,6 +129,51 @@ codepilot serve --check                                        # hosted mode; se
 
 A `CODEPILOT.md` at your repository root is added to the system prompt.
 
+### Or use the tools from another client, over MCP
+
+```bash
+python -m codepilot.mcp --root /path/to/repo
+```
+
+Run that from this checkout: the package is not installed, so `-m` only
+resolves when the repository root is on `sys.path`. A client launches the
+server from its own working directory, so the config needs `cwd` and the
+interpreter that has the dependencies:
+
+```json
+{"mcpServers": {"codepilot": {
+  "command": "/path/to/CodePilot-SWE/.venv/bin/python",
+  "args": ["-m", "codepilot.mcp", "--root", "/path/to/repo"],
+  "cwd": "/path/to/CodePilot-SWE"
+}}}
+```
+
+(On Windows the interpreter is `.venv\Scripts\python.exe`.)
+
+Tools arrive prefixed -- `codepilot_read_file`, `codepilot_edit_file` -- because the
+registry's bare names would collide with the client's own and with every other
+connected server's.
+
+[`codepilot/mcp.py`](codepilot/mcp.py) is hand-rolled against the 2025-11-25
+specification, with no SDK: MCP over stdio is newline-delimited JSON-RPC, and a
+tool server answers three methods plus `ping`. Writing them out keeps the
+mapping from the `@tool` registry to the protocol readable, which is the part
+worth reading.
+
+**Nine of the eleven tools are served; `run_command` and `run_tests` are not.**
+Not because the permission gate fails -- it does refuse what it cannot ask a
+human about, and on a pipe there is nobody to ask -- but because
+`DEFAULT_ALLOWED` contains `python`, `node`, `make` and `cargo`, which are
+*allowed*, not asked about. A client calling `python -c "..."` would get
+arbitrary code execution as you, outside the root. So the command tools are
+withheld unless you pass `--allow-shell`, which says so in `--help`.
+
+What the remaining nine do guarantee: paths stay inside `--root` by the
+containment check, and a write to a file not read in full is refused by the
+freshness gate. Both are tested here over the wire. An earlier version of this
+section claimed the server "is not a shell"; it was wrong, and
+[D51](docs/MERGE_DECISIONS.md) records why.
+
 ---
 
 ## Architecture
@@ -395,7 +440,7 @@ times that if instances are harder and a stronger model works longer than the
 ## Development
 
 ```bash
-pytest -q          # 464 passed, 1 skipped (the opt-in Docker test); no key, no network
+pytest -q          # 502 passed, 1 skipped (the opt-in Docker test); no key, no network
 ruff check .
 python -m codepilot.doctor
 ```

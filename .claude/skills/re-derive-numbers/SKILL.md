@@ -109,7 +109,16 @@ them. `tests/test_analyze_study.py` pins the paired counts, the contingency,
 the McNemar function and the bootstrap interval. Re-running the study fails
 those loudly instead of letting the derivation drift.
 
-What nothing pins is the prose. No test and no CI step reads `README.md`,
+What nothing pins is the prose, with one exception added after this skill
+failed at its own job. `tests/test_readme_claims.py` now reads the README's
+`pytest -q` comment and compares it to what pytest collects, because that one
+number drifted three times: once before this skill existed, and twice in a
+single session *after* the paragraph below was written. Knowing a number is
+unpinned does not stop it drifting; pinning it does. When a figure can be
+derived by a command, prefer a test that runs the command over a reminder to
+run it by hand.
+
+Beyond that, no test or CI step reads `README.md`,
 `RESULTS.md` or the replay page at all. `tests/test_runbook.py` does read
 `bench/STUDY_PLAN.md`, but only to extract the fenced commands after each
 `<!-- runbook:NAME -->` marker and check their flags against code constants —

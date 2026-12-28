@@ -1901,3 +1901,123 @@ number the documents did, derived the same wrong way.
 What caught it was reviewing the repository as a whole rather than the change
 in front of us, and asking a reviewer to find an impossibility rather than to
 confirm a figure. That is the practice this entry is for.
+
+---
+
+## D51 — The tools, served over MCP, hand-rolled
+
+**Decision.** `codepilot/mcp.py` serves the eleven registry tools to any MCP
+client over stdio, implemented directly against the 2025-11-25 specification
+with no SDK.
+
+**Why no SDK.** The protocol a tool server must answer is three methods --
+`initialize`, `tools/list`, `tools/call` -- plus `ping`, over newline-delimited
+JSON-RPC. An SDK would hide the one part of this worth reading: the mapping from
+a `@tool` decorator to a protocol tool definition. It would also add a
+dependency to a project that already installs 124 packages, for a file that
+came to 262 lines once it was correct -- most of that the type guards and the
+docstring, not the dispatch.
+The cost is real and was paid: with no reference implementation to lean on, the
+wire format had to come from the specification rather than from memory, and the
+tests had to drive the real format rather than call the methods.
+
+**Which version.** 2025-11-25, which is not the newest. 2026-07-28 is stateless:
+it drops the handshake for `server/discover` and carries protocol version and
+client identity in per-request `_meta`. That is a different server, not a newer
+dialect of this one, and clients speak the handshake today. `SUPPORTED_VERSIONS`
+stops at 2025-06-18, and the stopping point is not arbitrary: that is the
+release which *removed* JSON-RPC batching. 2025-03-26 and 2024-11-05 both
+require a server to accept a top-level array of messages, and this one does not
+implement batching, so advertising them would be a promise broken the first time
+a conformant client sent one. The first version of this file listed all four and
+described them as having "the same tool flow", which was false in exactly the way
+that matters -- and it crashed on a batch rather than refusing one.
+
+**The tools are prefixed `codepilot_`.** `read_file` and `search` are the right
+names inside this project and the wrong ones on a client that has its own
+`read_file` and three other servers connected. The prefix is the namespace. A
+bare name deliberately does not resolve, which is a test.
+
+**Two error channels, and the distinction is load-bearing.** A tool that ran and
+failed is a normal result with `isError: true`; only a malformed request or an
+unknown tool is a JSON-RPC `error`. This matches what `tools.execute` already
+does -- it never raises, because a model can read an error result and recover
+but cannot recover from a traceback -- so the mapping is one `bool()` and
+nothing in the server catches anything. Collapsing the two channels either hides
+failures from the model or ends the session over a bad argument.
+
+**What is not handed out -- and the claim this entry had to retract.**
+
+The first version of this file, this entry included, said that serving these
+tools "is not giving the client a shell". The argument was that
+`PermissionGate` turns an ASK it cannot put to anybody into a DENY, and a stdio
+pipe has nobody to ask. Every step of that is true. `PermissionGate()` does
+default to `auto_approve=False` with no `prompt`, the server does not override
+either, and `curl` does come back refused.
+
+The conclusion was still wrong, because `DEFAULT_ALLOWED` contains `python`,
+`python3`, `py`, `node`, `npm`, `go`, `cargo` and `make`. Those never reach ASK;
+`classify` returns ALLOW on the executable name. So `run_command` with
+`python -c "..."` is arbitrary code execution as the user, on the first call,
+with no prompt and no containment. Demonstrated rather than reasoned about: over
+the real wire format it read a file outside the root and wrote another.
+`run_tests` takes an arbitrary command through the same gate and is a second
+door to the same room. `permissions.py` says this about itself in its own
+comments -- "not a security boundary", "no allowlist that is safe against a
+determined shell string" -- and the prose written here quoted the mechanism and
+dropped the caveat.
+
+**The fix is the design, not the wording.** That gate is built for the user's
+own agent in the user's own repository, and a client on a pipe is a different
+trust context. `run_command` and `run_tests` are withheld unless `--allow-shell`
+is passed; by default nine tools are served. Withholding them from `tools/list`
+is not the control -- a client can call a name it was never offered -- so
+`tools/call` resolves against the served set too, and a test calls each withheld
+tool by name.
+
+What the nine do guarantee is unchanged and now tested over the wire: paths stay
+inside `--root` by the containment check, and a whole-file write still requires a
+whole-file read (D50). One test asserts the gate's construction directly; another
+drives a refused command through the whole stack; a third *demonstrates the
+escape* with `--allow-shell` on, so that nobody reads the refusal test and
+concludes the gate confines a shell. If the allowlist ever stops admitting
+interpreters that third test fails, which is the right place for this repository
+to find out.
+
+**Framing.** Output goes through `stdout.buffer` as bytes. Python's text mode
+rewrites `\n` as `\r\n` on Windows, and the newline *is* the frame, so text mode
+would desynchronise the stream on the platform this was written on.
+
+This entry first claimed "a test mutating it back to text mode fails three
+assertions". Running that mutation gives 22 failures and **zero** failed
+assertions: every one is a `TypeError` from writing `str` to a `BytesIO`, raised
+incidentally by tests that were checking something else. Worse, the test written
+for this property asserted `isinstance(out.getvalue(), bytes)` on a `BytesIO`
+the test itself created, which cannot fail for any implementation, and every
+test passed `out=` explicitly -- so the `sys.stdout.buffer` default, the only
+branch that runs in production, was never executed at all. Replacing
+`stdout.buffer` with `stdout` left the suite green. The test now fakes a stdout
+with both a text and a binary side and asserts nothing reached the text side.
+
+**What this is not.** No resources, no prompts, no pagination, no
+`outputSchema`, no `listChanged` -- the tool list is fixed for the process's
+life, and declaring a notification we never send would be a promise broken
+quietly. The tool set is static; when that stops being true, the capability and
+the notification are added together or not at all.
+
+Three further omissions, named because the first version of this entry listed
+what was missing and left these out:
+
+* **No batching**, which is why `SUPPORTED_VERSIONS` stops where it does. A
+  top-level array now gets `-32600` rather than killing the process.
+* **No concurrency and no `notifications/cancelled`.** `serve` is a sequential
+  loop: one `tools/call` is awaited to completion before the next line is read,
+  so a long `run_command` (its `timeout_seconds` is model-chosen and uncapped) or
+  a `run_tests` (300 s default, no timeout parameter) blocks every later message
+  including `ping`, and a client will reasonably conclude the server has hung.
+  With the command tools withheld by default this is now hard to trigger, which
+  is a mitigation and not a fix.
+* **No pre-`initialize` gating.** `tools/list` and `tools/call` are answered
+  whether or not the handshake happened. 2025-11-25 does not forbid this, and
+  the specification itself notes servers commonly do not check, but the
+  docstring should not be read as implying the handshake gates anything.
