@@ -19,6 +19,10 @@ instances, one attempt each, on `claude-haiku-4-5-20251001`, for **$2.4892 over
 588 calls** including the canary ($2.2959 over 546 for the study itself).
 Results and every caveat are in
 [`bench/results/haiku-study/RESULTS.md`](bench/results/haiku-study/RESULTS.md).
+Every figure above is re-derivable with `python -m bench.analyze_study`; how
+that discipline was learned — including an audit that replaced a correct figure
+with an incorrect one — is in
+[`docs/working-with-ai-tools.md`](docs/working-with-ai-tools.md).
 
 | | agent | agentless |
 |---|---|---|

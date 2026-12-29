@@ -1,0 +1,195 @@
+# "I cannot reproduce this" is not "this is wrong"
+
+Notes for the next engineer working on this benchmark with an AI coding tool —
+and for anyone who reviews work, or asks a model to.
+
+Every figure in this repository's **study write-up** is re-derivable from
+committed data with one command. That discipline exists because the repository
+was caught publishing figures that were not — and it is still not uniform:
+`docs/DESIGN.md` carries measured numbers with nothing to re-derive them from. But the more useful story is what happened
+*next*: the audit that caught them replaced a correct figure with an incorrect
+one, in three documents and two tests, for a reason that was specific,
+plausible, and wrong.
+
+The lesson, and it is the one that transfers furthest: **"I cannot reproduce
+this" and "this is wrong" are different findings.** Collapsing them is how a
+careful review makes things worse.
+
+---
+
+## Re-derive everything, first
+
+Before reading further, run this. It reads only committed data, calls no model,
+and spends nothing:
+
+```bash
+python -m bench.analyze_study
+```
+
+It prints the resolve rates, the contingency table, the paired difference, the
+exact McNemar p-value, the bootstrap interval, the per-arm spend and call
+counts, the stop reasons and the submission counts. Every figure in `README.md`,
+`bench/STUDY_PLAN.md` and the replay page should match it to the cent.
+
+If one does not, the figure is the suspect — **and so is this script.** That is
+the whole point of what follows.
+
+---
+
+## What happened here
+
+An external audit on 2026-10-13 checked the study write-up against the
+committed JSONL rather than against the prose. It made four findings — three
+figures it could not re-derive, and one caveat that had not been disclosed.
+Three of the four were straightforwardly right:
+
+- **The step ceiling did not bind as often as claimed.** The agent arm's
+  `stopped_by` values are 4 `budget`, 1 `step limit`, 5 `finished`. The
+  write-up had attributed every harness stop to the step ceiling. The two were
+  conflated for an honest reason worth knowing: `MAX_STEPS = 60`
+  (`codepilot/agent/loop.py:28`) counts *agent steps* and `--max-calls 60`
+  counts *model calls*, and both were 60 — indistinguishable by eye, separable
+  only by label.
+- **The failure split was inverted.** Of 5 unresolved attempts, 3 were cut off
+  by a ceiling and 2 stopped by the agent's own choice. The write-up said the
+  opposite. Note *why* the wrong version survived: it supported the tidier
+  sentence, "half capacity, half reasoning". A number that tells a better story
+  gets less scrutiny, and that is a property of the reader, not the number.
+- **An undisclosed caveat.** The baseline produced no patch at all on 4 of 10
+  instances. A comparison against a baseline that submitted nothing 40% of the
+  time means something different from one that submitted and failed.
+
+The remaining one — the spend figure, which the audit listed first — is the
+interesting one.
+
+---
+
+## The audit's correction was itself a defect
+
+The audit found that `$2.4892 over 588 calls` — published in three documents —
+could not be reproduced by summing `cost_usd` and `model_calls` over the result
+rows, which gave `$2.7432 over 604`. It reasoned, specifically and plausibly,
+that the figure had been read off the study machine's local SQLite spend
+ledger, which is not in the repository. It concluded the published figure was
+unsourced and replaced it with the row sums.
+
+The row sums were wrong.
+
+`LLMClient.spent(tag_prefix)` matched spend tags **by prefix**. The arm tags
+were `<instance>:agent` and `<instance>:agentless` — and `<instance>:agent` is
+a prefix of `<instance>:agentless`. The arm order is randomised, so roughly
+half the time the agentless arm ran first and its calls, cost and tokens were
+absorbed into the agent row.
+
+The signature had been sitting in the committed data the entire time, and you
+can still find it yourself:
+
+```bash
+python -c "
+import json
+rows = [json.loads(l) for l in open('bench/results/haiku-study/main.jsonl') if l.strip()]
+print([(r['instance_id'], r['model_calls']) for r in rows if r.get('model_calls', 0) > 60])
+"
+```
+
+Four agent rows report **62 model calls under a 60-call ceiling**. A count
+above its own cap is arithmetically impossible. Each such row is an instance
+where the agentless arm ran first.
+
+| | calls | USD |
+|---|---|---|
+| row sums, as published after the audit | 604 | $2.7432 |
+| agentless spend double-counted | −16 | −$0.2540 |
+| **corrected** | **588** | **$2.4892** |
+
+Which is the figure the audit removed. The study machine's ledger holds exactly
+588 settled rows totalling $2.4892 — two independent derivations agreeing to the
+cent. That ledger is **not** in the repository, so this is the one figure here
+you cannot check for yourself; it is recorded in `docs/MERGE_DECISIONS.md`. The
+row-sum arithmetic above you can.
+
+So the sequence was: a correct-but-unreproducible number, replaced by a
+reproducible-but-wrong one, by a review whose reasoning about the discrepancy
+was entirely sensible and entirely mistaken.
+
+The raw rows were deliberately **not** rewritten. The impossible rows are still
+there, and `analyze_study` accounts for the double-count. Evidence of a bug is
+worth more in the repository than a tidy file.
+
+---
+
+## The rule, and how to apply it to your own work
+
+When a published figure resists derivation, you have **three** hypotheses, not
+one:
+
+1. The figure is wrong.
+2. Your derivation is wrong.
+3. The instrument that produced the figure is wrong — in a way that makes the
+   figure right and the derivation wrong, or vice versa.
+
+The audit considered only the first. It is the obvious one, and in this case it
+was the wrong one.
+
+Practical sequence, in cost order:
+
+- **Look for an impossibility before you look for a cause.** A count above its
+  ceiling, a rate above 1.0, a total below one of its parts, a duration longer
+  than the run. These are free to check and they point straight at the
+  instrument. The audit itself noted that $2.4892 was *lower than the main run
+  alone* and therefore could not be a superset total — and treated that as
+  evidence against the figure rather than evidence about the measuring.
+- **Ask what a wrong instrument would look like.** Prefix matching, off-by-one
+  windows, double counting across a randomised order — these produce data that
+  is internally inconsistent in a specific, findable way.
+- **Report "unreproducible" as unreproducible.** It is a complete, useful
+  finding on its own. Write down what you could not derive, what you tried, and
+  what you would need. Do not upgrade it to "incorrect" to make it actionable,
+  and above all do not *edit* on the strength of it — this audit changed three
+  documents and two tests.
+- **Weigh how much the number is load-bearing before you change it.** Spend
+  figures here moved cost-per-resolution and a headline multiple (7.7× rather
+  than 8.6×). The resolve rates, contingency table, McNemar and bootstrap were
+  untouched: the bug moved money and calls, never outcomes. Knowing which of
+  your numbers a given bug *cannot* have touched is most of triage.
+
+This matters especially when the reviewer is a language model. A model asked to
+review will find something — the instruction all but guarantees it — and a
+confident, specific, plausible explanation for a discrepancy is exactly what it
+produces best. That is the output this repository already learned not to act on
+directly.
+
+---
+
+## What this does not cover
+
+- **`analyze_study` is itself an instrument.** It reads the same rows and can
+  carry the same assumptions. The ledger cross-check that settled the spend
+  figure is not in the repository, so that particular reconciliation cannot be
+  repeated here.
+- **The sample is 10 paired instances.** McNemar's p = 0.125 is the *smallest
+  attainable value* with 4 discordant pairs — the study cannot produce
+  significance at this size, whatever the effect. `README.md` says so; do not
+  quote the difference without it.
+- **Four of the committed test modules cannot be imported without `litellm`
+  and `PyGithub`**, which are not installed by default. `pytest` from a bare
+  checkout reports collection errors that are missing packages, not failures.
+- **`docs/DESIGN.md` still carries figures with no re-derivation command
+  beside them.** The discipline is not yet uniform across every document.
+
+---
+
+## The same discipline, in two other repositories
+
+- **[Autonomous-ML-Pipeline-Builder](https://github.com/shiva-shivanibokka/Autonomous-ML-Pipeline-Builder)**
+  — a prompt told the model not to leak test data into training. Nothing
+  enforced it, and the leak shipped in a downloadable artifact. Fixed with an
+  AST check: *enforce the rule in code.*
+- **[Autonomous-Research-Report-Agent](https://github.com/shiva-shivanibokka/Autonomous-Research-Report-Agent)**
+  — three of four quality scores were the model's estimate of quantities its
+  own prompt defined as arithmetic, and one shipped demonstrably wrong. Fixed by
+  counting those three and labelling the fourth, which is a real judgement:
+  *compute what is countable.*
+
+Enforce the rule, count what is countable, re-derive what you publish — and
+when the derivation disagrees, suspect the ruler as well as the thing measured.
