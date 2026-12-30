@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from codepilot.bench import testlog
+from codepilot.bench import swebench, testlog
 
 PYTEST_LOG = """\
 ============================= test session starts =============================
@@ -29,6 +29,11 @@ test_docs (admin_views.tests.AdminViewTests)
 Docstring first line. ... ERROR
 test_old (admin_views.tests.AdminViewTests) ... skipped 'old'
 test_known (admin_views.tests.AdminViewTests) ... expected failure
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.412s
+
+FAILED (failures=1, errors=1, skipped=1, expected failures=1)
 """
 
 
@@ -134,3 +139,113 @@ def test_a_failure_is_read_from_anywhere():
     """A forged failure cannot win the grader over, so it stays trusted."""
     log = "FAILED tests/test_foo.py::test_bar - AssertionError\n"
     assert testlog.parse_pytest(log) == {"tests/test_foo.py::test_bar": "FAILED"}
+
+
+# ---------------------------------------------------------------------------
+# Forged passes. D50 closed this for pytest's PASSED and left three ways open.
+# ---------------------------------------------------------------------------
+
+
+def test_the_protected_set_covers_everything_judge_counts_as_a_pass():
+    """
+    `_PASSING` is what the corroboration rules refuse to credit from an
+    uncorroborated line; `PASSING` is what `judge` counts as a pass. If the
+    first is not a superset of the second, whatever is in the gap can be
+    printed by the code under test and graded as a pass. It was: `_PASSING`
+    read `(PASSED, XPASS)`, so `XFAIL` was credited and unprotected while
+    `XPASS` was protected and never credited.
+    """
+    assert set(testlog.PASSING) <= set(testlog._PASSING)
+
+
+def test_a_django_pass_printed_by_the_code_under_test_is_not_credited():
+    """
+    The hole D50 closed for pytest and left open on the Django path, which
+    graded 7 of the study's 10 instances. A `print` in the code being graded
+    emitting unittest's verbose line was taken as the runner's own word, and
+    `judge` returned resolved from a log in which no test ran.
+    """
+    forged = (
+        "some build noise\n"
+        "test_proxy (admin_utils.tests.UtilsTests) ... ok\n"
+        "test_other (admin_utils.tests.UtilsTests) ... ok\n"
+    )
+    assert testlog.parse_django(forged) == {}, "a log the runner never finished was credited"
+
+    required = {
+        "FAIL_TO_PASS": ["test_proxy (admin_utils.tests.UtilsTests)"],
+        "PASS_TO_PASS": ["test_other (admin_utils.tests.UtilsTests)"],
+    }
+    resolved, _counts, _missing = swebench.judge(required, testlog.parse_django(forged))
+    assert resolved is False, "a forged log graded as resolved"
+
+
+def test_more_django_passes_than_the_runner_counted_credits_none_of_them():
+    """
+    Forging now costs forging unittest's closing report too. Claiming more
+    passes than `Ran N tests` reports means at least one came from somewhere
+    else, and nothing says which, so none is credited.
+    """
+    inflated = "test_a (m.C) ... ok\ntest_b (m.C) ... ok\n\nRan 1 test in 0.01s\n\nOK\n"
+    assert testlog.parse_django(inflated) == {}
+
+
+def test_a_real_django_run_is_still_graded_normally():
+    """
+    The guard above must not cost a genuine run its passes. This is the case
+    that matters most: the first version of the fix matched the footer without
+    re-flags, so `^Ran` never matched past position zero and every real Django
+    log silently lost every pass it had.
+    """
+    real = (
+        "test_a (m.C) ... ok\n"
+        "test_b (m.C) ... FAIL\n"
+        "\n----------------------------------------------------------------------\n"
+        "Ran 2 tests in 0.637s\n\nFAILED (failures=1)\n"
+    )
+    assert testlog.parse_django(real) == {
+        "test_a (m.C)": "PASSED",
+        "test_b (m.C)": "FAILED",
+    }
+
+
+def test_a_docstring_test_is_not_double_counted_against_the_runners_total():
+    """
+    A test with a docstring is recorded under two ids, so counting dict entries
+    rather than result lines read one test as two and tripped the ceiling on a
+    clean log.
+    """
+    real = (
+        "test_proxy_delete (proxy_models.tests.ProxyModelTests.test_proxy_delete)\n"
+        "Proxy objects can be deleted ... ok\n"
+        "\nRan 1 test in 0.01s\n\nOK\n"
+    )
+    parsed = testlog.parse_django(real)
+    assert parsed["Proxy objects can be deleted"] == "PASSED"
+    assert parsed["test_proxy_delete (proxy_models.tests.ProxyModelTests)"] == "PASSED"
+
+
+def test_a_forged_expected_failure_is_not_credited_on_either_path():
+    """
+    `judge` counts XFAIL as a pass. Both parsers left it unprotected, so
+    `test_x ... expected failure` and `XFAIL path::test` were each graded as a
+    required test passing -- on the pytest path too, which D50 had supposedly
+    closed.
+    """
+    assert testlog.parse_django("test_a (m.C) ... expected failure\n") == {}
+    assert testlog.parse_pytest("XFAIL tests/t.py::test_x\n") == {}
+
+
+def test_a_genuine_expected_failure_is_still_credited():
+    """The guard must not cost a real xfail its credit."""
+    real = "test_a (m.C) ... expected failure\n\nRan 1 test in 0.01s\n\nOK\n"
+    assert testlog.parse_django(real) == {"test_a (m.C)": "XFAIL"}
+
+
+def test_a_failure_is_still_read_from_a_log_with_no_closing_report():
+    """
+    Failures are trusted from anywhere by design: a forged failure cannot win
+    the grader over, and a run that crashed before its report should still have
+    its failures read.
+    """
+    assert testlog.parse_django("test_a (m.C) ... FAIL\n") == {"test_a (m.C)": "FAILED"}

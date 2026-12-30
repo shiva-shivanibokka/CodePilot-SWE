@@ -22,7 +22,12 @@ from __future__ import annotations
 import re
 
 PASSED, FAILED, ERROR, SKIPPED, XFAIL, XPASS = (
-    "PASSED", "FAILED", "ERROR", "SKIPPED", "XFAIL", "XPASS",
+    "PASSED",
+    "FAILED",
+    "ERROR",
+    "SKIPPED",
+    "XFAIL",
+    "XPASS",
 )
 #: As in SWE-bench's grader: a required test counts as passing when it passed
 #: or failed in the way it was marked to.
@@ -52,8 +57,24 @@ _DJANGO_OUTCOME = {
 #: everything before it may be the code under test speaking.
 _SUMMARY_HEADER = re.compile(r"^=+\s*short test summary info\s*=+$")
 
-#: Statuses a patch would want to forge.
-_PASSING = (PASSED, XPASS)
+#: unittest's closing report, which the Django runner ends with. It is the only
+#: part of a Django log that states how many tests the runner itself believes
+#: it executed, so it is the nearest thing to the corroboration pytest's
+#: `short test summary info` section provides.
+_DJANGO_RAN = re.compile(r"^Ran (?P<count>\d+) tests? in ", re.MULTILINE)
+
+#: Statuses a patch would want to forge, and which the corroboration rules in
+#: both parsers therefore refuse to credit from an uncorroborated line.
+#:
+#: This MUST be a superset of `PASSING`, the set `judge` counts as a pass. It
+#: was `(PASSED, XPASS)` and so disagreed with `PASSING` in both directions:
+#: `XPASS` was protected although `judge` never credits it, and **`XFAIL` was
+#: credited by `judge` and not protected at all** -- so a patch that printed
+#: `test_x ... expected failure` (Django) or `XFAIL path::test` outside
+#: pytest's summary section was graded as having passed a required test, on
+#: both paths, including the pytest one D50 was supposed to have closed.
+#: Deriving it from `PASSING` is what keeps the two from drifting again.
+_PASSING = frozenset(PASSING) | {XPASS}
 
 
 def parse_pytest(log: str) -> dict[str, str]:
@@ -110,9 +131,32 @@ def parse_django(log: str) -> dict[str, str]:
     first 50 are docstrings. Such a test is recorded under both forms: the
     docstring, so the dataset's id matches, and `name (where)`, so a caller
     holding the name form still finds it.
+
+    **A pass is credited only from a log the runner finished.** D50 fixed this
+    for pytest and left Django alone, and 7 of the study's 10 instances grade
+    down this path — so the hole that was closed on one side stayed open on the
+    side that did most of the grading. The log is the run's whole stdout and
+    stderr, so a `print` in the code being graded emitting
+    `test_x (mod.Class) ... ok` was credited as a pass, and `judge` returned
+    **resolved** from a log in which no test ran. Verified, not supposed.
+
+    So: if the log carries no `Ran N tests` line, the runner did not finish and
+    no pass is credited; and no more passes are credited than the runner says
+    it ran. Failures are still read from anywhere — a forged failure cannot win
+    the grader over, so trusting one is safe.
+
+    This raises the cost of forging a pass to forging unittest's closing report
+    as well. It does not make grading unforgeable, and nothing that reads a log
+    the graded code can write into can be. The only sound fix is out-of-band
+    results the code under test cannot reach; that is not what this harness
+    does, and the README should not claim more than this.
     """
     statuses: dict[str, str] = {}
     pending: tuple[str, str] | None = None
+    # Result LINES that reported a pass, not dict entries: a test with a
+    # docstring is recorded under both its docstring and its `name (where)`
+    # form, so counting entries would read one test as two.
+    passes_reported = 0
     for raw in log.splitlines():
         line = _ANSI.sub("", raw).rstrip()
         m = _DJANGO.match(line)
@@ -139,9 +183,26 @@ def parse_django(log: str) -> dict[str, str]:
         if status is None and outcome.startswith("skipped"):
             status = SKIPPED
         if status is not None:
+            if status in _PASSING:
+                passes_reported += 1
             statuses[f"{name} ({where})"] = status
             if described:
                 statuses[described] = status
+
+    ran = _DJANGO_RAN.search(log)
+    if ran is None:
+        # No closing report: the runner never finished, so nothing here is its
+        # word. Passes are dropped rather than inverted, which is what
+        # parse_pytest does -- `judge` then reads a required id that never
+        # reported as a failure, the honest reading of "we cannot tell".
+        return {k: v for k, v in statuses.items() if v not in _PASSING}
+
+    if passes_reported > int(ran.group("count")):
+        # More passes than the runner counted tests. At least one was printed
+        # by something other than the runner, and there is no way to tell which,
+        # so none of them is credited.
+        return {k: v for k, v in statuses.items() if v not in _PASSING}
+
     return statuses
 
 
