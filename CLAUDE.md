@@ -54,7 +54,49 @@ package-metadata lookup. Red tests in exactly those
 places mean a missing dependency, not a broken repo, and they cover much of
 the spend and provider surface, which is the part you least want to skip.
 
+## The two arms, and why they are the interesting part
+
+The repo runs the same agent two ways and compares them. This is the thing
+most worth showing and the least discoverable, because nothing outside
+`codepilot/agent/pipeline.py`'s own docstring said so until now.
+
+* **Arm A, `agent/loop.py`** — a free-running loop. It gets the whole tool set
+  and decides for itself what to do next.
+* **Arm B, `agent/pipeline.py`** — a LangGraph state machine:
+  plan -> code -> test -> (debug) -> review, where the *phase* decides which
+  tools exist. `PHASE_TOOLS` gives `code` five tools and `debug` four;
+  `MAX_PHASE_STEPS` caps tool calls within a phase; `MAX_DEBUG_ROUNDS` and
+  `MAX_REVIEWS` cap the loops.
+
+Both share the client, tools, sandbox, workspace, permissions, context and
+event stream. **The control flow is the only difference**, which is the whole
+point: any other divergence and the eval would be comparing two agents rather
+than two ways of sequencing one.
+
+**Each phase runs in its own conversation.** `_converse` builds a private
+`Conversation`, so a phase's tool chatter never crowds the shared history, and
+only the phase's *conclusion* is carried forward. That is the handoff: a
+summary crosses the boundary, not a transcript.
+
+One deliberate exception, and it is the kind that gets "cleaned up" by mistake:
+each phase accumulates its usage onto the SHARED conversation
+(`rt.convo.usage = rt.convo.usage + reply.usage`) even though it talks through
+its own. `cache_report()` reads `convo.usage`, and without that line the
+pipeline reports a cache hit rate of zero it never measured. Removing it looks
+like removing a leak between isolated phases. It is not.
+
 ## Things worth knowing before changing them
+
+* **The committed study has no `compactions` field, and that is correct.**
+  `Spend.compactions` accumulates from `Conversation.compactions`
+  (`harness.py:249`) and is written into every result row (`:422`), and the
+  counter is live -- a real `compact()` takes it to 1 and a second call with
+  nothing left to compact leaves it there. But it was added on 2026-12-28,
+  nearly three months after `bench/results/haiku-study/` was run, so those rows
+  predate the instrument and simply do not carry the key. Re-run the study and
+  the field appears; nothing was lost and no published figure depends on it.
+  Said here because a field materialising out of nowhere between two runs of
+  the same command is exactly what looks like a bug.
 
 * **Compaction is tuned against the prompt bound, not against the cache.**
   Compaction has to sit below `--max-prompt-tokens` or the agent can never
