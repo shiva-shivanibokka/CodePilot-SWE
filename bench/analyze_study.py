@@ -20,6 +20,7 @@ the interval is wide by construction. It is reported because the plan asked for
 it and because a wide interval is the honest summary of this sample size -- not
 because it adds precision.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -169,11 +170,37 @@ def submission_failures(rows: list[dict], *, arm: str) -> list[str]:
     These are not losses on the merits: nothing was graded, because nothing was
     submitted. A resolve rate that includes them is part plumbing measurement.
     """
-    return [
-        row["instance_id"]
-        for row in rows
-        if row["arm"] == arm and not row.get("submitted")
-    ]
+    return [row["instance_id"] for row in rows if row["arm"] == arm and not row.get("submitted")]
+
+
+def not_graded(rows: list[dict], *, arm: str) -> list[tuple[str, str]]:
+    """Instances the arm submitted a patch for that were never graded.
+
+    `submission_failures` above only sees an arm that produced NO patch. An
+    arm can also submit a patch and still not be graded -- if every source
+    change in it is dropped, there is nothing to apply, and `grade.applied`
+    comes back false. That instance counts toward neither resolved nor
+    unresolved-on-the-merits, so it silently shrinks the denominator.
+
+    This existed in the study and went unreported: the agent submitted on all
+    ten instances and was graded on nine. Only the baseline's four
+    no-patch instances were disclosed, which is the other failure mode.
+    """
+    out = []
+    for row in rows:
+        if row["arm"] != arm or not row.get("submitted"):
+            continue
+        grade = row.get("grade") or {}
+        if not grade.get("applied"):
+            out.append((row["instance_id"], grade.get("detail") or "(no cause recorded)"))
+    return out
+
+
+def graded_denominator(rows: list[dict], *, arm: str) -> tuple[int, int]:
+    """(graded, attempted) for an arm -- the denominator a rate should carry."""
+    attempted = sum(1 for r in rows if r["arm"] == arm)
+    graded = sum(1 for r in rows if r["arm"] == arm and (r.get("grade") or {}).get("applied"))
+    return graded, attempted
 
 
 def load_pairs(path: Path) -> dict[str, dict[str, bool]]:
@@ -268,17 +295,19 @@ def main() -> int:
     print(f"instances (paired): {n}")
     print(f"agent resolved:     {sum(agent)}/{n}  ({ra:.3f})")
     print(f"agentless resolved: {sum(agentless)}/{n}  ({rl:.3f})")
-    print(f"contingency: both {both}, agent only {agent_only}, "
-          f"agentless only {less_only}, neither {neither}")
+    print(
+        f"contingency: both {both}, agent only {agent_only}, "
+        f"agentless only {less_only}, neither {neither}"
+    )
     print(f"paired difference (agent - agentless): {diff:+.3f}")
-    print(f"exact McNemar two-sided p = {p:.4f}  "
-          f"(smallest attainable with {agent_only + less_only} discordant "
-          f"pairs: {exact_mcnemar_two_sided(agent_only + less_only, 0):.4f})")
-    print(f"bootstrap {args.resamples} resamples, seed {args.seed}, "
-          f"instances resampled")
+    print(
+        f"exact McNemar two-sided p = {p:.4f}  "
+        f"(smallest attainable with {agent_only + less_only} discordant "
+        f"pairs: {exact_mcnemar_two_sided(agent_only + less_only, 0):.4f})"
+    )
+    print(f"bootstrap {args.resamples} resamples, seed {args.seed}, instances resampled")
     print(f"  95% percentile CI for the difference: [{lo:+.3f}, {hi:+.3f}]")
-    print(f"  share of resamples <= 0: "
-          f"{sum(1 for d in diffs if d <= 0) / len(diffs):.4f}")
+    print(f"  share of resamples <= 0: {sum(1 for d in diffs if d <= 0) / len(diffs):.4f}")
 
     # --- spend, stops and submissions, all from the same committed rows -----
     rows = load_rows(args.path)
@@ -289,15 +318,13 @@ def main() -> int:
     print("spend (from cost_usd and model_calls in the result rows):")
     for arm in sorted(main_s["by_arm"]):
         a = main_s["by_arm"][arm]
-        print(f"  {arm:10s} ${a['usd']:.4f} over {a['calls']} calls "
-              f"({a['n']} instances)")
+        print(f"  {arm:10s} ${a['usd']:.4f} over {a['calls']} calls ({a['n']} instances)")
     print(f"  main run   ${main_s['usd']:.4f} over {main_s['calls']} calls")
     if canary_rows:
         c = spend(canary_rows)
         print(f"  canary     ${c['usd']:.4f} over {c['calls']} calls")
         both = spend(rows + canary_rows)
-        print(f"  TOTAL      ${both['usd']:.4f} over {both['calls']} calls "
-              f"(study + canary)")
+        print(f"  TOTAL      ${both['usd']:.4f} over {both['calls']} calls (study + canary)")
     unpriced = sum(r.get("unpriced_calls") or 0 for r in rows + canary_rows)
     print(f"  unpriced calls: {unpriced}")
 
@@ -307,13 +334,24 @@ def main() -> int:
         kind = "harness ceiling" if reason in CEILINGS else "agent's own choice"
         print(f"  {reason:12s} {k:2d}   ({kind})")
     fb = failure_breakdown(rows, arm="agent")
-    print(f"  of {fb['unresolved']} unresolved: {fb['ceiling']} cut off by a "
-          f"ceiling, {fb['by_choice']} stopped by choice")
+    print(
+        f"  of {fb['unresolved']} unresolved: {fb['ceiling']} cut off by a "
+        f"ceiling, {fb['by_choice']} stopped by choice"
+    )
+
+    print()
+    for arm in ("agent", "agentless"):
+        graded, attempted = graded_denominator(rows, arm=arm)
+        print(f"{arm} was graded on {graded} of {attempted} instances")
+        for iid, detail in not_graded(rows, arm=arm):
+            print(f"  submitted but not graded: {iid} -- {detail}")
 
     nosub = submission_failures(rows, arm="agentless")
     print()
-    print(f"baseline produced no patch on {len(nosub)} of "
-          f"{sum(1 for r in rows if r['arm'] == 'agentless')} instances:")
+    print(
+        f"baseline produced no patch on {len(nosub)} of "
+        f"{sum(1 for r in rows if r['arm'] == 'agentless')} instances:"
+    )
     by_id = {r["instance_id"]: r for r in rows if r["arm"] == "agentless"}
     for iid in nosub:
         note = by_id[iid].get("notes") or ["(no cause recorded)"]

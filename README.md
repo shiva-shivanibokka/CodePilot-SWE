@@ -75,7 +75,9 @@ official one agree; that comparison is still owed.
 Further limits, all measured and listed in the study's RESULTS.md: a harness
 ceiling stopped the agent on **5 of 10** instances (the 60-call budget on 4, the
 60-step limit on 1), and 3 of its 5 failures were cut off rather than wrong; the
-baseline submitted nothing on **4 of 10**; two instances
+the agent was graded on **9 of 10** (on `django-13401` it submitted a patch
+whose source changes were all dropped, so there was nothing to apply) and the
+baseline on **6 of 10**, having submitted nothing on 4; two instances
 (`django-12308`, `django-13551`) are easier than intended because their `empty`
 arm partly passes; the surviving 10 instances span only **django and sympy**;
 and **10 of the 20** sampled candidates were excluded (`instances.sample(20,
@@ -388,7 +390,8 @@ times that if instances are harder and a stronger model works longer than the
 
 * **The SWE-bench result is a 10-instance funded pilot, not a score**, as above.
   It is not leaderboard-comparable (local grading), a ceiling stopped the agent
-  on 5 of 10, and the baseline submitted nothing on 4 of 10. The harness is also
+  on 5 of 10, the agent was graded on only 9 of 10 and the baseline on 6 of 10.
+  The harness is also
   exercised end to end offline with a scripted model
   (`tests/test_bench_e2e.py`) and on four real instances with a local 7B model
   (the smoke test).

@@ -11,6 +11,7 @@ So they are derived here, from `bench/results/haiku-study/*.jsonl` only, and
 pinned. If the data is ever re-run these tests fail loudly rather than letting
 the prose drift.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,7 +20,9 @@ from bench.analyze_study import (
     CANARY,
     STUDY,
     failure_breakdown,
+    graded_denominator,
     load_rows,
+    not_graded,
     spend,
     stop_reasons,
     submission_failures,
@@ -68,7 +71,10 @@ def test_four_agent_rows_report_more_calls_than_the_ceiling_allowed():
     import json
 
     over = [
-        row for row in (json.loads(x) for x in STUDY.read_text(encoding="utf-8").splitlines() if x.strip())
+        row
+        for row in (
+            json.loads(x) for x in STUDY.read_text(encoding="utf-8").splitlines() if x.strip()
+        )
         if row.get("arm") == "agent" and (row.get("model_calls") or 0) > 60
     ]
     assert len(over) == 4
@@ -189,3 +195,31 @@ def test_an_exact_tag_read_does_not_absorb_the_other_arm():
 
     absorbed = client.spent("i:agent")
     assert absorbed.calls == 5, "the prefix read is what produced the inflated figures"
+
+
+def test_an_instance_that_was_submitted_but_never_graded_is_reported():
+    """
+    The agent submitted a patch on all ten instances and was graded on nine:
+    on django-13401 every source change was dropped, so there was nothing to
+    apply. That instance counts toward neither resolved nor unresolved on the
+    merits, which quietly shrinks the denominator the rate is read against.
+
+    `submission_failures` cannot see it -- that function only finds an arm
+    that produced NO patch, and the write-up disclosed only the baseline's
+    four of those. This is the other failure mode, and it went unreported.
+    """
+    rows = load_rows(STUDY)
+
+    missed = not_graded(rows, arm="agent")
+    assert [iid for iid, _ in missed] == ["django__django-13401"]
+    assert "dropped" in missed[0][1], "the cause must survive into the report"
+
+    # The arm whose non-submissions WERE disclosed has none of this kind:
+    # it never submitted those four at all.
+    assert not_graded(rows, arm="agentless") == []
+
+
+def test_each_arms_graded_denominator_is_the_one_the_writeup_states():
+    """Pins the two numbers README now carries, against the data itself."""
+    assert graded_denominator(load_rows(STUDY), arm="agent") == (9, 10)
+    assert graded_denominator(load_rows(STUDY), arm="agentless") == (6, 10)
