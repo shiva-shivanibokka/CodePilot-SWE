@@ -3,6 +3,76 @@
 Notes for the next engineer working on this benchmark with an AI coding tool —
 and for anyone who reviews work, or asks a model to.
 
+---
+
+## The toolchain, and what each part is actually for
+
+The Python harness and the Next.js replay console are both worked on in
+**VS Code**, with **Claude Code** driving multi-file changes from the terminal.
+`CLAUDE.md` at the project root is the instruction file; `.claude/skills/` holds
+the two procedures worth repeating, and `.claude/hooks/` holds the one rule that
+is not allowed to depend on anyone reading anything.
+
+The split between those last two is the part worth explaining, because this
+repository got it wrong for a while.
+
+A **skill** is a procedure a model loads when it recognises the situation.
+`spend-money/SKILL.md` is four pages on which cap binds at which layer, why
+`Budget` is post-hoc, and how to reconcile the provider's bill against the
+shared ledger. All of it is necessary and none of it is enforcement: a skill is
+read, and a model that does not recognise the situation does not read it.
+
+A **hook** runs whether or not anyone recognises anything.
+`.claude/hooks/paid-runs-are-deliberate.py` blocks a Bash command that would
+start a paid benchmark run, unless the command carries `--dry-run`, selects only
+the `gold`/`empty` arms, or is prefixed `SPEND_APPROVED=1`.
+
+Why that needed to be a hook rather than another paragraph:
+
+```
+python -m codepilot.bench.run --sample 20 --seed 0 --arms agent agentless ... --dry-run
+python -m codepilot.bench.run --sample 20 --seed 0 --arms agent agentless ...
+```
+
+The second one spends up to twenty dollars. `--arms` **defaults** to the paid
+arms (`codepilot/bench/run.py:194`), so even dropping that flag bills. There is
+no typo that turns a paid run into a free one — every typo runs the other way,
+and the expensive command is the shorter one.
+
+The gate **refuses** rather than warns. Refusing a run that was fine costs one
+retry — adding `--dry-run`, ten characters — and the person sees it happen.
+Letting a
+paid run through costs money and is silent until the bill arrives. Those are not
+comparable, so it fails closed: if it finds the billing module and cannot work
+out whether the run is free, it blocks.
+
+Two things about it that are worth more than the hook itself:
+
+- **Its first version blocked `grep -rn codepilot.bench.run docs/`.** It matched
+  the module path anywhere in the command, so reading *about* the command
+  counted as running it. That is the same mistake this document spends 150 lines
+  on — treating a string that mentions a thing as the thing — made by the guard
+  written to prevent an expensive one. It is now matched only as an invocation.
+- **It was shown red before it was believed.** `tests/test_paid_run_hook.py`
+  **reads the runbook's commands out of `bench/STUDY_PLAN.md`** and drives each
+  one through it: the harness check and both dry runs must pass, the canary and
+  the main run must block. An earlier version of that test hard-coded four
+  commands and called them copies of the runbook. They were paraphrases, several
+  flags short, and the runbook holds eight `codepilot.bench.run` commands rather
+  than four — so the sentence "if this file stops matching the document, trust
+  the document" could not be acted on by anything. It is now read from the
+  document. Then the gate was disabled, `--dry-run` recognition removed, and the
+  old match restored, and the tests were checked to fail each time. A guard only
+  ever run against correct input is a line in a test file.
+
+One known false positive, left in deliberately: `echo python -m
+codepilot.bench.run` is blocked. Telling a command from the same words passed as
+an argument needs a shell parser, and narrowing the match that far would let
+through the shapes that matter.
+
+**Copilot** is not used here. It is named only because the question comes up;
+padding a tool list is its own kind of unreproducible claim.
+
 Every figure in this repository's **study write-up** is re-derivable from
 committed data with one command. That discipline exists because the repository
 was caught publishing figures that were not — and it is still not uniform:
@@ -193,3 +263,51 @@ directly.
 
 Enforce the rule, count what is countable, re-derive what you publish — and
 when the derivation disagrees, suspect the ruler as well as the thing measured.
+
+### What a review found in the gate itself
+
+The gate above was written, documented, probed against sixteen commands, and
+then reviewed. The review found that it refused **runbook step 7** — the
+`--break-stale-lock` recovery command you reach for *after* a paid run has
+died — and every free `codepilot.cli` subcommand, `sessions` and `doctor`
+included, each with the reason "`--arms` defaults to agent and agentless",
+naming a flag those commands do not have. One rule had been written for one
+entry point and applied to all of them.
+
+It also found what the gate could not see:
+
+- **`codepilot.bench.suite.runner`**, whose `--arms` defaults to `["loop"]` and
+  whose `--max-total-usd` defaults to **5.00**. It bills with no flags at all —
+  a worse default than the module the gate was built around — and the gate did
+  not know it existed.
+- **`.venv/Scripts/python.exe -m codepilot.bench.run`**, which is how this
+  project's own interpreter is invoked on Windows. The leading path and the
+  `.exe` each broke the pattern independently.
+- `python -X utf8 -m …`, `python -mmodule`, `bash -c "…"`, `'python' -m …`,
+  and the console script `codepilot` that `pyproject.toml` declares, which
+  reaches the same code with no `-m` for a gate keyed on `-m` to match.
+
+The rewrite tokenises instead of pattern-matching and carries one rule per
+entry point. Tokenising alone was still not enough: `shlex.split` does not
+break on shell operators, so `cd /repo;python -m codepilot.bench.run` kept
+`/repo;python` as a single token and sailed through, along with `&&python`,
+`|python` and `(python`.
+
+Two things worth keeping from this:
+
+**The gate was tested only against the commands it was designed for.** Sixteen
+probes, all of them shapes already in mind. Nothing was tried that the author
+had not already thought of, which is the one thing a probe set cannot tell you
+about itself.
+
+**The review was also wrong about the most alarming thing it said.** Its
+leading finding was that `args` is not a field in the hook schema, so the hook
+never fired at all — evidenced by two third-party plugin files that happen not
+to use the field. The documentation lists `args` as the exec form and
+*recommends* it for hooks that reference `${CLAUDE_PROJECT_DIR}`. Had that been
+taken at face value, the fix would have been to rewrite a working
+configuration. **"I could not find it" is not "it does not exist"** — which is
+the same distinction this document opens with, arriving from the other
+direction: there the audit upgraded *unreproducible* to *wrong*, here a
+reviewer upgraded *unattested* to *unsupported*. Both are the step from "my
+instrument did not show it" to "it is not there."

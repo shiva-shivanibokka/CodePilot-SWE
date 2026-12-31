@@ -125,6 +125,54 @@ like removing a leak between isolated phases. It is not.
   `-A` sweeps up junk, it is that results are meant to be committed
   deliberately, one study at a time.
 
+## The one rule that is not a document
+
+`.claude/skills/spend-money/SKILL.md` is the procedure before anything here
+calls a paid model. It is thorough and it is still only a document: a skill is
+read when a model recognises the situation, and the situation here is a command
+that looks ordinary.
+
+`.claude/hooks/paid-runs-are-deliberate.py` is the enforcement. It blocks a Bash
+command that would start a paid run, with one rule per entry point, because
+they do not share a safe form:
+
+| entry point | free when |
+|---|---|
+| `codepilot.bench.run` | `--dry-run`, or `--arms` only `gold`/`empty`, or `--break-stale-lock` |
+| `codepilot.bench.suite.runner` | `--dry-run` only |
+| `codepilot.cli`, and the `codepilot` console script | `undo`, `sessions`, `export`, `serve`, `doctor` (not `doctor --live`) |
+| `integrations.github.solve`, `webui`, `server`, `mcp` | never |
+
+`--arms` defaults to `agent agentless` (`codepilot/bench/run.py:194`) and both
+call a model, so a bare `python -m codepilot.bench.run --sample 20` bills — the
+expensive command is the shorter one, and no typo makes a paid run free.
+`codepilot.bench.suite.runner` is worse: `--arms` defaults to `["loop"]` and
+`--max-total-usd` to `5.00`, so it bills with no flags at all.
+
+If you are deliberately spending, prefix it:
+
+```bash
+SPEND_APPROVED=1 python -m codepilot.bench.run ...   # after the dry run passed
+```
+
+The gate refuses rather than warns, and fails closed on a command it cannot
+parse. It matches an interpreter by basename, so a path, a `.exe`, quoting,
+`-X`/`-W` flags, `-mmodule`, `bash -c` and shell operators with no surrounding
+space are all covered — every one of which escaped the first version.
+
+**It cannot tell you from a model.** The override is matched in the command
+string and this file documents it, so anything that reads this can type it.
+What the gate buys is that a paid run is explicit and visible rather than an
+accident. That is worth having and it is less than approval.
+
+Read `docs/working-with-ai-tools.md` for the two blind spots it keeps on
+purpose. `tests/test_paid_run_hook.py` reads the runbook's commands out of
+`bench/STUDY_PLAN.md` and drives each through the gate, and was checked to fail
+when the gate is disabled.
+
+This repository tells two other repositories to enforce the rule in code. It did
+not do that for its own most expensive rule until this hook existed.
+
 ## Review
 
 Adversarial review after each component, as `CODEPILOT.md` sets out. The part

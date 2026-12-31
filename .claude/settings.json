@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/paid-runs-are-deliberate.py"
+            ],
+            "statusMessage": "Checking this does not start a paid benchmark run",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
