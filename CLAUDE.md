@@ -141,6 +141,7 @@ they do not share a safe form:
 | `codepilot.bench.run` | `--dry-run`, or `--arms` only `gold`/`empty`, or `--break-stale-lock` |
 | `codepilot.bench.suite.runner` | `--dry-run` only |
 | `codepilot.cli`, and the `codepilot` console script | `undo`, `sessions`, `export`, `serve`, `doctor` (not `doctor --live`) |
+| `python -c "..."` | every `codepilot` path in the body is under `codepilot.llm` or `codepilot.bench.instances` |
 | `integrations.github.solve`, `webui`, `server`, `mcp` | never |
 
 `--arms` defaults to `agent agentless` (`codepilot/bench/run.py:194`) and both
@@ -160,13 +161,37 @@ parse. It matches an interpreter by basename, so a path, a `.exe`, quoting,
 `-X`/`-W` flags, `-mmodule`, `bash -c` and shell operators with no surrounding
 space are all covered — every one of which escaped the first version.
 
+**Three more escaped the second version**, and they share a shape worth
+knowing: each was a place where the gate read the command differently from the
+thing that would actually run it, and every disagreement fell on the allowing
+side.
+
+* `--arms` is `nargs="+"`, so argparse keeps the **last** spelling. The gate
+  read the first, so `--arms gold --arms agent agentless` looked free.
+* `-C`/`--directory` takes a value (`codepilot/cli.py:327`), so the first
+  token that is not a flag is that **value**, not the subcommand.
+  `codepilot -C sessions run "fix it"` read as `sessions`. The subcommand is
+  now found by name against `CLI_SUBCOMMANDS`, which a test keeps in step with
+  `cli.py`'s subparsers.
+* A `python -c` body is **Python source**, not a shell command. Re-tokenising
+  it made the bare module name in `import codepilot` look like the console
+  script with no subcommand — free — and a free verdict meant the body was
+  never looked at.
+
+If you change this gate, the question to ask is not "is this rule right" but
+"where could this disagree with argparse, and which way does that fall".
+
 **It cannot tell you from a model.** The override is matched in the command
 string and this file documents it, so anything that reads this can type it.
 What the gate buys is that a paid run is explicit and visible rather than an
 accident. That is worth having and it is less than approval.
 
-Read `docs/working-with-ai-tools.md` for the two blind spots it keeps on
-purpose. `tests/test_paid_run_hook.py` reads the runbook's commands out of
+Read `docs/working-with-ai-tools.md` for what two reviews found in this gate
+after it was called done, and for the false positive it keeps on purpose
+(`echo python -m codepilot.bench.run` is blocked). The blind spot it still
+keeps: flags are not told apart from flag values, so `--out '--dry-run'` reads
+as a dry run. That gap is closed for `codepilot.cli`, where it was costing
+money, and left for the rest. `tests/test_paid_run_hook.py` reads the runbook's commands out of
 `bench/STUDY_PLAN.md` and drives each through the gate, and was checked to fail
 when the gate is disabled.
 

@@ -471,3 +471,123 @@ def test_the_hook_is_registered():
         "the hook file exists but nothing runs it"
     )
     assert any(entry.get("matcher") == "Bash" for entry in entries)
+
+
+# ── the three holes a whole-repo review found ───────────────────────────────
+#
+# Each of these was ALLOWED by a gate that had already been reviewed, tested
+# and called done. They share one shape: the gate read the command a different
+# way than argparse or Python would, and every disagreement fell on the
+# allowing side. That is the only direction that costs money, so each is now
+# driven here rather than described in the docstring.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # `--arms` is nargs="+", so argparse keeps the LAST spelling. Reading
+        # only the first occurrence saw {gold} and ran {agent, agentless}.
+        "python -m codepilot.bench.run --sample 20 --arms gold --arms agent agentless",
+        "python -m codepilot.bench.run --arms empty --arms loop",
+        # `-C`/`--directory` takes a value, so the first token that does not
+        # start with `-` is the VALUE, not the subcommand. argparse read
+        # `-C=sessions` and `run`; the gate read `sessions` and allowed it.
+        'python -m codepilot.cli -C sessions run "fix it"',
+        'codepilot -C export chat',
+        'codepilot --directory doctor run "fix it"',
+        # `python -c` carries Python source. Re-tokenising it as a shell
+        # command made the bare module name in `import codepilot` look like
+        # the `codepilot` console script with no subcommand, which is free.
+        'python -c "import codepilot; codepilot.bench.run.main()"',
+        'python -c "import codepilot.bench.run as r; r.main()"',
+        # These two separate the two halves of that fix. A bare `codepilot`
+        # after a `;` sits in what a SHELL would call command position, so the
+        # command-position check alone still read it as the console script
+        # with no subcommand -- free -- and a free verdict stopped the body
+        # from ever being examined. Only refusing to tokenise Python source as
+        # a shell command in the first place refuses these.
+        'python -c "import codepilot.bench.run as r; codepilot; r.main()"',
+        'python -c "codepilot; from codepilot.bench.run import main; main()"',
+    ],
+)
+def test_the_gate_agrees_with_the_parser_not_with_itself(command):
+    allowed, why = hook.verdict(command)
+    assert not allowed, f"walked past the spend gate: {command!r} ({why})"
+
+
+def test_the_read_only_runbook_steps_are_not_blocked():
+    """The gate must not refuse the steps the runbook makes mandatory.
+
+    Read out of `bench/STUDY_PLAN.md`, not retyped, so this cannot drift from
+    the document the way an earlier version of this file did.
+
+    Both are `python -c`: the harness check reads a local dataset and the
+    ledger read reads a local JSONL file. Neither can bill, and the gate
+    refused both -- the ledger read at the exact moment a paid run has just
+    ended and someone needs to know what it cost. A gate that blocks its own
+    runbook teaches people to route around it.
+    """
+    text = STUDY_PLAN.read_text(encoding="utf-8")
+    commands = [
+        line.strip().strip("`")
+        for line in text.splitlines()
+        if "python -c" in line and "codepilot" in line
+    ]
+    assert len(commands) >= 2, (
+        "expected the harness check and the ledger read in the runbook; "
+        f"found {len(commands)}"
+    )
+    for command in commands:
+        allowed, why = hook.verdict(command)
+        assert allowed, f"the runbook's own read-only step is blocked: {command!r} ({why})"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Still refused: a `-c` body that reaches a billing module, however it
+        # spells the path, and one that assembles the path from fragments.
+        'python -c "from codepilot.bench.run import main; main()"',
+        'python -c "__import__(\'codepilot.bench\'+\'.run\').bench.run.main()"',
+        'python -c "import codepilot, os; print(codepilot.__file__)"',
+    ],
+)
+def test_a_c_body_is_free_only_when_every_path_is_named_and_read_only(command):
+    allowed, why = hook.verdict(command)
+    assert not allowed, f"let a -c body through: {command!r} ({why})"
+
+
+def test_every_cli_subcommand_the_parser_registers_is_classified():
+    """`CLI_SUBCOMMANDS` has to mirror `cli.py`, or a new one is invisible.
+
+    `_rule_cli` now finds the subcommand by name. A subcommand the parser
+    registers and this set does not would fall to the unknown branch, which
+    refuses -- safe, but it would refuse a free one silently and forever, so
+    the mirror is checked instead of trusted.
+    """
+    source = (REPO / "codepilot" / "cli.py").read_text(encoding="utf-8")
+    registered = set(re.findall(r'sub\.add_parser\(\s*"([a-z_]+)"', source))
+    assert registered, "could not find the subparsers; the parser moved"
+    missing = registered - hook.CLI_SUBCOMMANDS
+    assert not missing, f"cli.py registers {sorted(missing)}, the hook has never heard of them"
+    extra = hook.CLI_SUBCOMMANDS - registered
+    assert not extra, f"the hook lists {sorted(extra)}, cli.py no longer registers them"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A token that merely READS `codepilot` is an argument, not the
+        # installed console script. Before the command-position check these
+        # were refused with "`run` starts an agent turn", naming a subcommand
+        # nobody invoked. This is a false-positive fix, not a safety one --
+        # dropping the check lets nothing paid through -- so it is asserted as
+        # the thing it actually does rather than left looking like a guard.
+        "cp codepilot run",
+        "ls codepilot && echo done",
+        "chmod +x codepilot chat",
+    ],
+)
+def test_codepilot_as_an_argument_is_not_the_console_script(command):
+    allowed, why = hook.verdict(command)
+    assert allowed, f"refused a command that only names the file: {command!r} ({why})"

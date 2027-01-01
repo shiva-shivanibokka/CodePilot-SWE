@@ -311,3 +311,55 @@ the same distinction this document opens with, arriving from the other
 direction: there the audit upgraded *unreproducible* to *wrong*, here a
 reviewer upgraded *unattested* to *unsupported*. Both are the step from "my
 instrument did not show it" to "it is not there."
+
+### What a second review found in the rewritten gate
+
+The rewrite above was tokenised, documented, driven against thirty-odd
+commands and called done. A later whole-repo review — run because per-component
+reviews cannot see drift between components — walked past it three times.
+
+All three were the same mistake wearing different clothes. **The gate read the
+command differently from the thing that would actually run it, and every single
+disagreement fell on the allowing side.**
+
+- `--arms` is `nargs="+"`, so argparse keeps the **last** spelling. The gate
+  read the first occurrence and stopped. `--arms gold --arms agent agentless`
+  was a free verdict on a paid run.
+- `-C`/`--directory` takes a value (`codepilot/cli.py:327`), so the first token
+  that is not a flag is that **value**. `codepilot -C sessions run "fix it"`
+  read as `sessions` — free — while argparse read `run`, which starts an agent
+  turn. This one was already written down, in the gate's own docstring, as a
+  blind spot that was "contrived". It was not contrived; it was reachable by
+  the repository's own most ordinary flag.
+- A `python -c` body is **Python source**, not a shell command. Re-tokenising
+  it as one made the bare module name in `import codepilot; …` look like the
+  `codepilot` console script invoked with no subcommand, which is free — and a
+  free verdict meant the rest of the body was never examined.
+
+The same review found the gate **refusing two of its own runbook's mandatory
+steps**: the harness check at `bench/STUDY_PLAN.md:200` and the ledger read at
+`:234`. Both are `python -c`, both read a local file, neither can bill, and the
+second is what you run *immediately after a paid run ends* to find out what it
+cost. A gate that blocks its own runbook does not get obeyed; it gets routed
+around, and then it is guarding nothing.
+
+Three things worth keeping:
+
+**A blind spot you have written down is not a blind spot you have measured.**
+The flags-versus-values gap was documented, reasoned about, and dismissed as
+contrived in the same paragraph that named it. Writing it down felt like
+handling it. The `-C` case was two tokens away the whole time.
+
+**Fixing a bypass can hide the next one.** Closing the `python -c` hole took
+two changes, and each independently blocked the obvious test case. Only a body
+with a bare `codepilot` *after a semicolon* separates them — without that case
+one of the two fixes would have shipped with nothing able to tell whether it
+worked. Every change here now has a mutation that makes a test fail; the one
+change that had none was re-scoped and tested as what it actually is, a
+false-positive fix.
+
+**Over-blocking is still the cheap direction, but it is not free.** The
+refusals this gate collected — runbook step 7 in the first round, two read-only
+runbook steps in the second — all landed on recovery and measurement, the
+moments when someone is already having a bad time. Failing closed is right. It
+does not excuse failing closed on the wrong things.

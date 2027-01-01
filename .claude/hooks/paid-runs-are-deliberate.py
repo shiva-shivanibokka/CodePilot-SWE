@@ -72,12 +72,43 @@ Known false positive, kept on purpose: `echo python -m codepilot.bench.run` is
 blocked, because telling a command from the same words passed as an argument
 needs a shell. A blocked `echo` costs one retry; a missed paid run costs money.
 
-Known blind spot, stated rather than papered over: flags are not told apart
-from flag VALUES within an invocation, so
-`--out '--dry-run'` -- a file literally named `--dry-run` -- reads as a dry
-run. Distinguishing them means knowing which of argparse's flags take a value,
-which is a second copy of the parser and would rot against the first. The
-shape is contrived; the gap is real and this is where it is written down.
+Two read-only steps are NOT false positives and are now allowed: the runbook's
+harness check (`bench/STUDY_PLAN.md:200`) and its ledger read (`:234`) are both
+`python -c`, both read a local file, and both were refused -- the ledger read
+at the exact moment a paid run has just ended and someone needs to know what
+it cost. A gate that blocks its own runbook teaches people to route around it,
+which costs more than the thing it guards. `FREE_C_IMPORTS` names the two
+modules whose paths may appear in a `-c` body; anything else, including a bare
+`codepilot` or a path assembled from fragments, is still refused.
+
+Known blind spot, narrowed: flags are not told apart from flag VALUES within
+an invocation, so `--out '--dry-run'` -- a file literally named `--dry-run` --
+reads as a dry run. Distinguishing them in general means knowing which of
+argparse's flags take a value, which is a second copy of the parser and would
+rot against the first.
+
+That gap was written down here and left, and a later whole-repo review found
+it was not contrived at all: `-C`/`--directory` takes a value
+(`codepilot/cli.py:327`), so `codepilot -C sessions run "fix it"` read as the
+free `sessions` while argparse read `run`, which starts an agent turn. It was
+failing in the ALLOWING direction -- the only direction that costs money. So
+for `codepilot.cli` it is closed, by NAME rather than by position: any token
+equal to a registered subcommand counts as one, and a paid one anywhere in
+the invocation refuses. That needs no second parser, and
+`test_every_cli_subcommand_the_parser_registers_is_classified` fails if
+`cli.py` adds a subcommand the gate has not heard of. For the remaining
+targets the gap is unchanged and this is still where it is written down.
+
+The review found two more of the same shape, each allowed by a gate that had
+been reviewed and called done. `--arms` is `nargs="+"`, so argparse keeps the
+LAST spelling; reading only the first occurrence saw `--arms gold --arms agent
+agentless` as free. And a `python -c` body is PYTHON SOURCE: re-tokenising it
+as a shell command made the bare module name in `import codepilot` look like
+the console script with no subcommand, which is free, and a free verdict meant
+the body was never examined. All three are driven in
+`tests/test_paid_run_hook.py`. The lesson they share: wherever this gate reads
+a command differently from the thing that will actually run it, assume the
+disagreement falls on the allowing side, because all three did.
 
 Exit 2 blocks the tool call and sends stderr back to the model.
 """
@@ -86,6 +117,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import shlex
 import sys
 
@@ -102,6 +134,22 @@ FREE_BENCH_ARMS = frozenset({"gold", "empty"})
 #: two the CLI itself exempts from needing an API key
 #: (`codepilot/cli.py:415`).
 FREE_CLI_SUBCOMMANDS = frozenset({"undo", "sessions", "export", "serve", "doctor"})
+
+#: Every subcommand `codepilot/cli.py:361-392` registers. Needed because the
+#: gate cannot tell a flag's VALUE from a subcommand by position alone, and
+#: `-C`/`--directory` takes one (`codepilot/cli.py:327`). See `_rule_cli`.
+CLI_SUBCOMMANDS = frozenset(
+    {"run", "chat", "undo", "sessions", "export", "serve", "doctor"}
+)
+
+#: Module paths that `python -c` may import and read from without any call
+#: reaching a model. `codepilot.llm.Ledger` reads a local JSONL file;
+#: `codepilot.bench.instances.sample` is a deterministic slice of a local
+#: dataset. Both are MANDATORY runbook steps -- `bench/STUDY_PLAN.md:200` and
+#: `:234` -- and the first version of this gate refused both. A gate that
+#: blocks its own runbook teaches people to route around it, which costs more
+#: than the thing it was guarding.
+FREE_C_IMPORTS = frozenset({"codepilot.llm", "codepilot.bench.instances"})
 
 #: Shell tokens that end one command and begin another.
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")"})
@@ -190,11 +238,20 @@ def _rule_bench_run(args: list[str]) -> tuple[bool, str]:
     if "--dry-run" in args:
         return True, "--dry-run is present"
     if "--arms" in args:
+        # EVERY occurrence, not just the first. `--arms` is `nargs="+"`, so
+        # argparse keeps the LAST spelling, and reading only the first let
+        # `--arms gold --arms agent agentless` through as free: the gate saw
+        # {gold}, argparse ran {agent, agentless}. Taking the union blocks it
+        # whichever way argparse resolves a repeat, which is the point -- the
+        # gate must not need to agree with the parser to be safe.
         arms = set()
-        for token in args[args.index("--arms") + 1 :]:
-            if token.startswith("-"):
-                break
-            arms.add(token)
+        for i, token in enumerate(args):
+            if token != "--arms":
+                continue
+            for value in args[i + 1 :]:
+                if value.startswith("-"):
+                    break
+                arms.add(value)
         if arms:
             paid = sorted(arms - FREE_BENCH_ARMS)
             if not paid:
@@ -216,14 +273,33 @@ def _rule_suite_runner(args: list[str]) -> tuple[bool, str]:
 
 
 def _rule_cli(args: list[str]) -> tuple[bool, str]:
-    subcommand = next((a for a in args if not a.startswith("-")), None)
-    if subcommand is None:
-        return True, "no subcommand, so nothing runs"
-    if subcommand in FREE_CLI_SUBCOMMANDS:
-        if subcommand == "doctor" and "--live" in args:
+    """Free or not by subcommand -- found by NAME, never by position.
+
+    The first version took the first token that did not start with `-`, which
+    is the subcommand only when no flag before it took a value. `-C` does
+    (`codepilot/cli.py:327`), so `codepilot -C sessions run "fix it"` read as
+    `sessions` -- free -- while argparse read `-C=sessions` and `run`, which
+    starts an agent turn. That is the gate's documented flag-versus-value
+    blind spot failing in the ALLOWING direction, which is the direction that
+    costs money, so it is closed here rather than written down.
+
+    Closing it by name needs no second copy of the parser: any token equal to
+    a registered subcommand is treated as one, and if any of them can bill the
+    run is refused. `codepilot sessions list` still passes, because `list` is
+    not a registered subcommand.
+    """
+    named = [a for a in args if not a.startswith("-") and a in CLI_SUBCOMMANDS]
+    paid = sorted(set(named) - FREE_CLI_SUBCOMMANDS)
+    if paid:
+        return False, f"`{paid[0]}` starts an agent turn against a real model"
+    if named:
+        if "doctor" in named and "--live" in args:
             return False, "doctor --live makes a real request"
-        return True, f"`{subcommand}` cannot bill"
-    return False, f"`{subcommand}` starts an agent turn against a real model"
+        return True, f"{sorted(set(named))} cannot bill"
+    unknown = next((a for a in args if not a.startswith("-")), None)
+    if unknown is None:
+        return True, "no subcommand, so nothing runs"
+    return False, f"`{unknown}` is not a subcommand this gate knows"
 
 
 def _rule_never_free(args: list[str]) -> tuple[bool, str]:
@@ -249,6 +325,43 @@ TARGETS = {
 CONSOLE_SCRIPTS = {"codepilot": _rule_cli}
 
 
+def _program_before(tokens: list[str], i: int) -> str | None:
+    """The program whose flag `tokens[i]` is: the first token of its command."""
+    program = None
+    j = i - 1
+    while j >= 0 and tokens[j] not in SEPARATORS:
+        program = tokens[j]
+        j -= 1
+    return program
+
+
+def _c_is_free(nested: str) -> bool:
+    """True when every `codepilot` path in this `-c` body is read-only.
+
+    `python -c` carries Python, not a shell command, so there is no
+    interpreter token and no `-m` for the gate to find. Treating all of it as
+    paid was safe and wrong: the runbook's harness check
+    (`bench/STUDY_PLAN.md:200`) and its ledger read (`:234`) are both
+    `python -c`, both read a local file and neither can bill, and both were
+    refused -- the second one at the exact moment a paid run has just ended
+    and someone needs to know what it cost.
+
+    The test is by NAME and conservative in both directions: a path under any
+    billing module refuses, and so does any path that is not under a module
+    named free. A bare `codepilot`, or a path assembled from fragments, is
+    therefore refused rather than guessed at. Nothing here executes the body.
+    """
+    paths = set(re.findall(r"codepilot(?:\.[A-Za-z_][A-Za-z0-9_]*)*", nested))
+    if not paths:
+        return False
+    for path in paths:
+        if any(path == t or path.startswith(t + ".") for t in TARGETS):
+            return False
+        if not any(path == f or path.startswith(f + ".") for f in FREE_C_IMPORTS):
+            return False
+    return True
+
+
 def _invocations(tokens: list[str], depth: int = 0):
     """Yield (name, rule, that invocation's own argument tokens).
 
@@ -265,12 +378,23 @@ def _invocations(tokens: list[str], depth: int = 0):
             nested = tokens[i + 1]
             if "codepilot" in nested:
                 produced = False
-                try:
-                    for found in _invocations(_tokenise(nested), depth + 1):
+                # WHOSE flag this is decides what the body IS. `bash -c` takes
+                # a shell command, so recursing finds the real invocation.
+                # `python -c` takes PYTHON SOURCE, and recursing into it read
+                # the bare module name in `import codepilot; ...` as the
+                # `codepilot` console script with no subcommand -- free -- and
+                # so waved through a body that then called a billing module.
+                # Source is never re-tokenised as a shell command now.
+                if not _is_interpreter(_program_before(tokens, i) or ""):
+                    try:
+                        for found in _invocations(_tokenise(nested), depth + 1):
+                            produced = True
+                            yield found
+                    except ValueError:
+                        yield ("a nested command", None, [])
                         produced = True
-                        yield found
-                except ValueError:
-                    yield ("a nested command", None, [])
+                if not produced and _c_is_free(nested):
+                    # Read-only, and named in full. See `_c_is_free`.
                     produced = True
                 if not produced:
                     # `python -c "from codepilot.bench.run import main; main()"`
@@ -296,7 +420,11 @@ def _invocations(tokens: list[str], depth: int = 0):
             i += 1
             continue
 
-        if _basename(token) in CONSOLE_SCRIPTS:
+        # Command position only: the first token, or the first after a
+        # separator. Anywhere else a token reading `codepilot` is an argument
+        # or a module name, not the installed console script.
+        at_command_position = i == 0 or tokens[i - 1] in SEPARATORS
+        if at_command_position and _basename(token) in CONSOLE_SCRIPTS:
             yield (
                 _basename(token),
                 CONSOLE_SCRIPTS[_basename(token)],
