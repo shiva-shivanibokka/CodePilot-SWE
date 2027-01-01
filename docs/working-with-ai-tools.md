@@ -337,7 +337,7 @@ disagreement fell on the allowing side.**
   free verdict meant the rest of the body was never examined.
 
 The same review found the gate **refusing two of its own runbook's mandatory
-steps**: the harness check at `bench/STUDY_PLAN.md:200` and the ledger read at
+steps**: the image list at `bench/STUDY_PLAN.md:200` and the ledger read at
 `:234`. Both are `python -c`, both read a local file, neither can bill, and the
 second is what you run *immediately after a paid run ends* to find out what it
 cost. A gate that blocks its own runbook does not get obeyed; it gets routed
@@ -363,3 +363,80 @@ refusals this gate collected — runbook step 7 in the first round, two read-onl
 runbook steps in the second — all landed on recovery and measurement, the
 moments when someone is already having a bad time. Failing closed is right. It
 does not excuse failing closed on the wrong things.
+
+### What the third review found: the fix was the next bypass
+
+The section above ends by saying over-blocking is the cheap direction. The
+change it describes acted on that, and removed a real false positive — the gate
+was refusing two read-only steps its own runbook makes mandatory. The allowance
+it added was written per **module**, and its commit message called the two
+modules it named "the two read-only modules".
+
+One of them is the module that bills. `codepilot/llm.py` holds `Ledger`, which
+reads a local JSONL file and is what the runbook's step 5 needs, and
+`LLMClient`, whose `chat()` calls `litellm.acompletion`. `LLMClient()` leaves
+`max_total_usd` at `None`, so it has no spend cap at all. The allowance made
+this free:
+
+```bash
+python -c "import asyncio; from codepilot.llm import LLMClient; asyncio.run(LLMClient().chat([{'role':'user','content':'go'}]))"
+```
+
+The same command is refused by the version of the gate *before* that commit.
+Fixing a false positive had opened an uncapped bypass — which is not a trade
+this gate gets to make, because the two sides are not comparable and the whole
+gate is built on saying so.
+
+The unit was wrong, not the idea. The two runbook steps do not need a module;
+they need a **name** — `Ledger` from one module and `sample` from the other.
+The allowance is per symbol now, and the body is read with `ast.parse` instead
+of matched with a regex, because a `python -c` body is a Python program and the
+parser is the honest reader of one. That also makes `exec`, `__import__`,
+`importlib` and `getattr` visible as what they are: ways of reaching a module
+without naming it, each of which now refuses the body.
+
+Two more came out of the same review, both small, both the shape the section
+above names:
+
+- `--arms=agent` is a spelling argparse accepts and a test for a token equal to
+  `--arms` does not see. It missed `--arms gold --arms=agent`, and it refused
+  the free `--arms=gold` while printing a reason about a default that command
+  had overridden. Wrong in both directions from one omission.
+- In the CLI rule, one recognised free name anywhere on the line satisfied the
+  rule before the unknown-subcommand branch was reached, so
+  `codepilot sessions run-all` was allowed. Nothing bills today, because
+  argparse rejects that name — it bills the day someone adds a paid
+  subcommand.
+
+And one that was not in the gate at all but in the test of it: the mirror test
+that keeps `CLI_SUBCOMMANDS` in step with `cli.py` read the subparsers with
+`sub\.add_parser\(\s*"([a-z_]+)"`. Because the pattern ends in a closing quote,
+a name holding anything outside `[a-z_]` did not match at all. It was not
+reported missing; it was absent from the set being compared, and the test
+passed. Adding `sub.add_parser("run-all", …)` to `cli.py` left it green.
+
+Two more things worth keeping, on top of the three above:
+
+**A false positive and a bypass are not two sides of one dial.** It is tempting
+to read a gate's mistakes as a single tuning problem and to treat removing a
+refusal as progress. They are different failures with different costs, and this
+gate's own docstring says so in the first paragraph. The allowance was added in
+good faith, in the direction the previous review asked for, and it still had to
+be wrong about `codepilot.llm` only once.
+
+**Widen the unit until it is the thing you actually checked.** "These two
+modules are read-only" was never checked; "`Ledger` and `sample` are read-only"
+was. A permission written at a coarser grain than the evidence for it is a
+guess with a citation attached. The same error sat in the test's regex: the
+character class was written for the names that happened to exist, not for the
+names argparse accepts.
+
+The gate is not complete and this document should not be read as saying it is.
+Three gaps are open, listed in `CLAUDE.md` and in the hook's own docstring: the
+flags-versus-values gap for every target but `codepilot.cli`; `-h` reaching the
+rules as a flag value, which skips them entirely because the help check runs
+first; and Python source arriving by any channel other than `-c` — a heredoc, a
+pipe, a file written first and run after — which the gate does not see at all.
+The last one predates all of this work and is not narrowed by it. A hook handed
+one command string cannot read a process's stdin or a file that does not exist
+yet, and no amount of parsing that string will change that.

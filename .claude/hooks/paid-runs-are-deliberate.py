@@ -72,14 +72,25 @@ Known false positive, kept on purpose: `echo python -m codepilot.bench.run` is
 blocked, because telling a command from the same words passed as an argument
 needs a shell. A blocked `echo` costs one retry; a missed paid run costs money.
 
-Two read-only steps are NOT false positives and are now allowed: the runbook's
-harness check (`bench/STUDY_PLAN.md:200`) and its ledger read (`:234`) are both
+Two read-only steps are NOT false positives and are allowed: the runbook's
+image list (`bench/STUDY_PLAN.md:200`) and its ledger read (`:234`) are both
 `python -c`, both read a local file, and both were refused -- the ledger read
 at the exact moment a paid run has just ended and someone needs to know what
 it cost. A gate that blocks its own runbook teaches people to route around it,
-which costs more than the thing it guards. `FREE_C_IMPORTS` names the two
-modules whose paths may appear in a `-c` body; anything else, including a bare
-`codepilot` or a path assembled from fragments, is still refused.
+which costs more than the thing it guards.
+
+The first version of that allowance was per MODULE and named `codepilot.llm`
+read-only. It is not. That module holds the `Ledger` the runbook reads and
+`LLMClient`, whose `chat()` calls `litellm.acompletion` and whose
+`max_total_usd` defaults to `None`, so
+
+    python -c "import asyncio; from codepilot.llm import LLMClient; ..."
+
+was an uncapped paid run with a free verdict -- worse than the false positive
+the allowance existed to remove. The allowance is per SYMBOL now
+(`FREE_C_SYMBOLS`), and the body is read with `ast.parse` rather than matched,
+because a `-c` body is a Python program and the parser is the honest reader of
+one. See `_c_is_free` for what free requires.
 
 Known blind spot, narrowed: flags are not told apart from flag VALUES within
 an invocation, so `--out '--dry-run'` -- a file literally named `--dry-run` --
@@ -105,16 +116,47 @@ LAST spelling; reading only the first occurrence saw `--arms gold --arms agent
 agentless` as free. And a `python -c` body is PYTHON SOURCE: re-tokenising it
 as a shell command made the bare module name in `import codepilot` look like
 the console script with no subcommand, which is free, and a free verdict meant
-the body was never examined. All three are driven in
+the body was never examined.
+
+A third review found three more, one of them the module-wide `-c` allowance
+above. The other two: `--arms=agent` is the spelling argparse also accepts and
+a test for a token equal to `--arms` does not see it at all, so
+`--arms gold --arms=agent` was allowed and the free `--arms=gold` was refused
+with a reason about a default it had overridden; and in `_rule_cli` one
+recognised free name anywhere on the line short-circuited the
+unknown-subcommand branch, so `codepilot sessions run-all` was allowed -- free
+today only because argparse rejects that name, and paid the day a paid
+subcommand is added. Every one of these is driven in
 `tests/test_paid_run_hook.py`. The lesson they share: wherever this gate reads
 a command differently from the thing that will actually run it, assume the
-disagreement falls on the allowing side, because all three did.
+disagreement falls on the allowing side, because all of them did.
+
+STILL OPEN
+----------
+Two holes this gate does not close at all. Both were found by driving it, both
+are recorded here instead of fixed, and neither is a reason to call the gate
+done:
+
+* `-h`/`--help` as a flag VALUE skips the rule layer entirely, because the
+  help check in `verdict` runs before any rule:
+  `python -m codepilot.bench.run --arms agent --out -h` is allowed. Moving the
+  check inside each rule means each rule deciding what its own flags take,
+  which is the second copy of the parser again.
+* Python source that reaches the interpreter by any channel other than `-c` is
+  not seen. A heredoc (`python - <<EOF`), a pipe (`echo ... | python`), a file
+  written first and run after, and `$(echo python) -m ...` are all allowed.
+  This one predates the `-c` work and is not narrowed by it: a hook handed one
+  command string cannot read a file that does not exist yet, or a process's
+  stdin.
+
+This is a gate on the shapes a command usually takes. It is not a sandbox.
 
 Exit 2 blocks the tool call and sends stderr back to the model.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import posixpath
 import re
@@ -142,14 +184,42 @@ CLI_SUBCOMMANDS = frozenset(
     {"run", "chat", "undo", "sessions", "export", "serve", "doctor"}
 )
 
-#: Module paths that `python -c` may import and read from without any call
-#: reaching a model. `codepilot.llm.Ledger` reads a local JSONL file;
-#: `codepilot.bench.instances.sample` is a deterministic slice of a local
-#: dataset. Both are MANDATORY runbook steps -- `bench/STUDY_PLAN.md:200` and
-#: `:234` -- and the first version of this gate refused both. A gate that
-#: blocks its own runbook teaches people to route around it, which costs more
-#: than the thing it was guarding.
-FREE_C_IMPORTS = frozenset({"codepilot.llm", "codepilot.bench.instances"})
+#: What a `python -c` body may import, module path -> the NAMES that may be
+#: imported from it. `Ledger` reads a local JSONL file and `sample` is a
+#: deterministic slice of a local dataset; they are what the runbook's two
+#: read-only `-c` steps use (`bench/STUDY_PLAN.md:200` and `:234`), and the
+#: first version of this gate refused both.
+#:
+#: A module is the wrong unit here. An earlier version of this allowance named
+#: `codepilot.llm` as a whole and called it read-only; that module also holds
+#: `LLMClient`, whose `chat()` calls `litellm.acompletion` with
+#: `max_total_usd` defaulting to `None`. Naming the module allowed a paid run
+#: with no spend cap at all. Naming the symbol does not.
+FREE_C_SYMBOLS = {
+    "codepilot.llm": frozenset({"Ledger"}),
+    "codepilot.bench.instances": frozenset({"sample"}),
+}
+
+#: Names in a `-c` body that make the rest of it unreadable: they can reach a
+#: module without naming it, or run source this gate never sees. Any of them
+#: refuses the body, which is the only honest answer -- the gate cannot say
+#: what `getattr(m, name)` resolves to, so it must not say it is free.
+OPAQUE_C_NAMES = frozenset(
+    {
+        "__import__",
+        "compile",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "importlib",
+        "locals",
+        "os",
+        "setattr",
+        "subprocess",
+        "vars",
+    }
+)
 
 #: Shell tokens that end one command and begin another.
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")"})
@@ -237,18 +307,26 @@ def _rule_bench_run(args: list[str]) -> tuple[bool, str]:
         return True, "--break-stale-lock releases a lock and exits, free"
     if "--dry-run" in args:
         return True, "--dry-run is present"
-    if "--arms" in args:
-        # EVERY occurrence, not just the first. `--arms` is `nargs="+"`, so
-        # argparse keeps the LAST spelling, and reading only the first let
-        # `--arms gold --arms agent agentless` through as free: the gate saw
-        # {gold}, argparse ran {agent, agentless}. Taking the union blocks it
-        # whichever way argparse resolves a repeat, which is the point -- the
+    if any(token == "--arms" or token.startswith("--arms=") for token in args):
+        # EVERY occurrence, not just the first, and BOTH spellings. `--arms`
+        # is `nargs="+"`, so argparse keeps the LAST spelling, and reading
+        # only the first let `--arms gold --arms agent agentless` through as
+        # free: the gate saw {gold}, argparse ran {agent, agentless}.
+        # argparse also accepts `--arms=agent`, and a test for a token
+        # literally equal to `--arms` does not see that at all. It missed
+        # `--arms gold --arms=agent`, which is paid, and refused
+        # `--arms=gold`, which is free, with a reason about a default that
+        # command had overridden. Taking the union of both spellings blocks
+        # whichever way argparse resolves a repeat, which is the point: the
         # gate must not need to agree with the parser to be safe.
         arms = set()
         for i, token in enumerate(args):
-            if token != "--arms":
+            rest = args[i + 1 :]
+            if token.startswith("--arms="):
+                arms.add(token.split("=", 1)[1])
+            elif token != "--arms":
                 continue
-            for value in args[i + 1 :]:
+            for value in rest:
                 if value.startswith("-"):
                     break
                 arms.add(value)
@@ -257,6 +335,10 @@ def _rule_bench_run(args: list[str]) -> tuple[bool, str]:
             if not paid:
                 return True, f"arms {sorted(arms)} never reach a model"
             return False, f"arms {paid} call a model and there is no --dry-run"
+        return False, (
+            "--arms was given with no value, so which arms would run cannot "
+            "be read"
+        )
     return False, (
         "no --dry-run, and --arms defaults to agent and agentless, both of "
         "which call a model"
@@ -285,21 +367,42 @@ def _rule_cli(args: list[str]) -> tuple[bool, str]:
 
     Closing it by name needs no second copy of the parser: any token equal to
     a registered subcommand is treated as one, and if any of them can bill the
-    run is refused. `codepilot sessions list` still passes, because `list` is
-    not a registered subcommand.
+    run is refused.
+
+    A name the gate has never heard of refuses too, and that check must not
+    sit behind the recognised ones. It did: one recognised free name anywhere
+    on the line satisfied the rule and the unknown branch was never reached,
+    so `codepilot -C sessions run-all "fix it"` and `codepilot sessions
+    run-all` were both allowed. Neither costs money today, because argparse
+    rejects both names -- but the gate was allowing a subcommand it could not
+    classify, and that becomes a paid run the first time a paid subcommand is
+    added. An unrecognised subcommand is exactly the case where the gate does
+    not know what it is being asked to allow, so it refuses and names it.
+
+    The one token AFTER a flag is still given the benefit of the doubt,
+    because that is where a flag's VALUE lives and this gate cannot tell a
+    value from a word: `serve --port 8000` has to keep working. What the rest
+    costs is a false positive on a subcommand's own positional argument --
+    `codepilot export <session-id>` and `codepilot sessions list` are refused
+    now, though neither can bill. That is one retry, and it buys refusing a
+    name the gate cannot place.
     """
     named = [a for a in args if not a.startswith("-") and a in CLI_SUBCOMMANDS]
     paid = sorted(set(named) - FREE_CLI_SUBCOMMANDS)
     if paid:
         return False, f"`{paid[0]}` starts an agent turn against a real model"
+    for i, token in enumerate(args):
+        if token.startswith("-"):
+            continue
+        if i > 0 and args[i - 1].startswith("-"):
+            continue  # could be that flag's value; see the docstring
+        if token not in CLI_SUBCOMMANDS:
+            return False, f"`{token}` is not a subcommand this gate knows"
     if named:
         if "doctor" in named and "--live" in args:
             return False, "doctor --live makes a real request"
         return True, f"{sorted(set(named))} cannot bill"
-    unknown = next((a for a in args if not a.startswith("-")), None)
-    if unknown is None:
-        return True, "no subcommand, so nothing runs"
-    return False, f"`{unknown}` is not a subcommand this gate knows"
+    return True, "no subcommand, so nothing runs"
 
 
 def _rule_never_free(args: list[str]) -> tuple[bool, str]:
@@ -336,30 +439,86 @@ def _program_before(tokens: list[str], i: int) -> str | None:
 
 
 def _c_is_free(nested: str) -> bool:
-    """True when every `codepilot` path in this `-c` body is read-only.
+    """True when this `-c` body imports only names that cannot bill.
 
     `python -c` carries Python, not a shell command, so there is no
     interpreter token and no `-m` for the gate to find. Treating all of it as
-    paid was safe and wrong: the runbook's harness check
+    paid was safe and wrong: the runbook's image list
     (`bench/STUDY_PLAN.md:200`) and its ledger read (`:234`) are both
     `python -c`, both read a local file and neither can bill, and both were
     refused -- the second one at the exact moment a paid run has just ended
     and someone needs to know what it cost.
 
-    The test is by NAME and conservative in both directions: a path under any
-    billing module refuses, and so does any path that is not under a module
-    named free. A bare `codepilot`, or a path assembled from fragments, is
-    therefore refused rather than guessed at. Nothing here executes the body.
+    The allowance is by SYMBOL, not by module. By module it was wrong in the
+    expensive direction: `codepilot.llm` holds the ledger the runbook reads
+    AND `LLMClient`, which bills and whose `max_total_usd` defaults to `None`,
+    so naming the module waved through an uncapped paid run.
+    `FREE_C_SYMBOLS` says which names each module may give up.
+
+    A `-c` body is a Python program, so it is read with `ast.parse` rather
+    than matched. The parser is the honest reader of one, and it makes
+    `exec`, `__import__` and the rest visible as what they are. Nothing here
+    executes the body. Free requires ALL of:
+
+    * the body parses as Python -- if it does not, what would run is unknown;
+    * every `from X import ...` of a `codepilot` module names a module in
+      `FREE_C_SYMBOLS` and takes only names that module is allowed to give;
+    * no plain `import codepilot...`, which binds the whole module and says
+      nothing about what is reached through it;
+    * no bare `codepilot` name, and no `codepilot` path outside those two
+      modules anywhere in the text, including inside a string;
+    * none of `OPAQUE_C_NAMES`.
     """
-    paths = set(re.findall(r"codepilot(?:\.[A-Za-z_][A-Za-z0-9_]*)*", nested))
-    if not paths:
+    try:
+        tree = ast.parse(nested)
+    except (SyntaxError, ValueError):
+        # Not a Python program on its own, so there is nothing to read. The
+        # caller has already seen `codepilot` in it.
         return False
-    for path in paths:
-        if any(path == t or path.startswith(t + ".") for t in TARGETS):
+
+    # Every textual `codepilot` path has to be one of the allowed modules.
+    # This catches a path that never reaches an import node -- a string handed
+    # to something else, or an attribute walk -- without having to model where
+    # it goes.
+    paths = set(re.findall(r"codepilot(?:\.[A-Za-z_][A-Za-z0-9_]*)*", nested))
+    if not paths or any(path not in FREE_C_SYMBOLS for path in paths):
+        return False
+
+    imported = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            # `import codepilot.llm` binds the module itself; what is then
+            # reached through it is an attribute access this gate cannot
+            # follow.
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root == "codepilot" or root in OPAQUE_C_NAMES:
+                    return False
+            continue
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:  # a relative import resolves against the cwd
+                return False
+            if module.split(".")[0] != "codepilot":
+                if module.split(".")[0] in OPAQUE_C_NAMES:
+                    return False
+                continue
+            allowed = FREE_C_SYMBOLS.get(module)
+            if allowed is None:
+                return False
+            # `import *` arrives as the name "*" and is in no set.
+            if any(alias.name not in allowed for alias in node.names):
+                return False
+            imported = True
+            continue
+        if isinstance(node, ast.Name) and (
+            node.id == "codepilot" or node.id in OPAQUE_C_NAMES
+        ):
             return False
-        if not any(path == f or path.startswith(f + ".") for f in FREE_C_IMPORTS):
-            return False
-    return True
+
+    # Something has to have been imported from a named module; a body that
+    # only mentions `codepilot` in passing has established nothing.
+    return imported
 
 
 def _invocations(tokens: list[str], depth: int = 0):

@@ -29,6 +29,12 @@ REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / ".claude" / "hooks" / "paid-runs-are-deliberate.py"
 STUDY_PLAN = REPO / "bench" / "STUDY_PLAN.md"
 
+#: How the two mirror tests below read `cli.py`'s subparsers. One pattern, in
+#: one place, because it was wrong in two places at once: the character class
+#: has to match every name argparse accepts, and a name it does not match is
+#: not reported missing -- it is absent, and the mirror passes.
+_ADD_PARSER = re.compile(r'sub\.add_parser\(\s*"([A-Za-z0-9_-]+)"')
+
 
 def _load():
     spec = importlib.util.spec_from_file_location("_paid_run_hook", HOOK)
@@ -433,9 +439,13 @@ def test_the_suite_runner_defaults_are_still_what_the_hook_says():
 
 
 def test_the_free_cli_subcommands_match_the_cli():
-    """Every name in FREE_CLI_SUBCOMMANDS must be a real subcommand."""
+    """Every name in FREE_CLI_SUBCOMMANDS must be a real subcommand.
+
+    Same character class as the mirror test below, and for the same reason: a
+    name with a hyphen or a digit in it must be seen, not skipped.
+    """
     source = (REPO / "codepilot" / "cli.py").read_text(encoding="utf-8")
-    declared = set(re.findall(r'sub\.add_parser\("([a-z]+)"', source))
+    declared = set(_ADD_PARSER.findall(source))
     assert declared, "could not find any subcommands in cli.py"
     unknown = hook.FREE_CLI_SUBCOMMANDS - declared
     assert not unknown, f"FREE_CLI_SUBCOMMANDS names commands the CLI lacks: {unknown}"
@@ -564,9 +574,16 @@ def test_every_cli_subcommand_the_parser_registers_is_classified():
     registers and this set does not would fall to the unknown branch, which
     refuses -- safe, but it would refuse a free one silently and forever, so
     the mirror is checked instead of trusted.
+
+    The character class has to cover every name argparse accepts, not the
+    names that happen to be there now. It was `[a-z_]+`, and because the
+    pattern ends in a closing quote a name holding anything else -- `run-all`,
+    `runAll`, `run2` -- did not match at all, so it was simply absent from
+    `registered` and this test stayed green. A mirror that cannot see the
+    thing it mirrors is worse than no mirror, because it is believed.
     """
     source = (REPO / "codepilot" / "cli.py").read_text(encoding="utf-8")
-    registered = set(re.findall(r'sub\.add_parser\(\s*"([a-z_]+)"', source))
+    registered = set(_ADD_PARSER.findall(source))
     assert registered, "could not find the subparsers; the parser moved"
     missing = registered - hook.CLI_SUBCOMMANDS
     assert not missing, f"cli.py registers {sorted(missing)}, the hook has never heard of them"
@@ -591,3 +608,144 @@ def test_every_cli_subcommand_the_parser_registers_is_classified():
 def test_codepilot_as_an_argument_is_not_the_console_script(command):
     allowed, why = hook.verdict(command)
     assert allowed, f"refused a command that only names the file: {command!r} ({why})"
+
+
+# ── four more of the same shape, in the commit that closed the last three ────
+#
+# The `-c` allowance added above traded a false positive for a bypass with no
+# spend cap on it at all. The other three were already here, under a passing
+# test each. Same lesson again: the gate read the command differently from the
+# thing that would run it, and every disagreement fell on the allowing side.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The module named read-only also holds the class that bills, and
+        # `LLMClient()` leaves `max_total_usd` at None, so this was a paid run
+        # with no ceiling and a free verdict.
+        'python -c "import asyncio; from codepilot.llm import LLMClient; '
+        "asyncio.run(LLMClient().chat([{'role':'user','content':'go'}]))\"",
+        # One allowed import does not make the rest of the body free.
+        'python -c "from codepilot.bench.instances import sample; '
+        "import codepilot.llm as L; import asyncio; "
+        "[asyncio.run(L.LLMClient().chat([{'role':'user','content':"
+        "i['problem_statement']}])) for i in sample(300,0)]\"",
+        # Source the gate never sees cannot be called free.
+        'python -c "from codepilot.bench.instances import sample; '
+        "exec(open('x.py').read())\"",
+        # A name the allowance does not list, from a module it does.
+        'python -c "from codepilot.llm import LLMClient; LLMClient()"',
+        'python -c "from codepilot.llm import *; print(1)"',
+        # Binding the module says nothing about what is reached through it.
+        'python -c "import codepilot.llm; print(codepilot.llm.Ledger)"',
+        'python -c "from codepilot.llm import Ledger; '
+        'import importlib; importlib.import_module(\'x\')"',
+        # Not a Python program, so there is nothing to read.
+        'python -c "from codepilot.llm import Ledger"; oops("',
+    ],
+)
+def test_a_c_body_is_free_only_by_symbol_never_by_module(command):
+    allowed, why = hook.verdict(command)
+    assert not allowed, f"walked past the spend gate: {command!r} ({why})"
+
+
+def test_the_c_allowance_does_not_name_the_class_that_bills():
+    """`codepilot.llm` is not a read-only module and never was.
+
+    It holds `Ledger`, which reads a local JSONL file, and `LLMClient`, whose
+    `chat()` calls `litellm.acompletion`. Allowing the module allowed both.
+    The allowance is per symbol so that the two can be told apart, and this
+    test is what keeps the wrong one out of it.
+    """
+    source = (REPO / "codepilot" / "llm.py").read_text(encoding="utf-8")
+    assert "class LLMClient" in source and "litellm.acompletion" in source, (
+        "codepilot/llm.py moved; FREE_C_SYMBOLS assumes the billing client "
+        "still lives beside the ledger"
+    )
+    assert "Ledger" in hook.FREE_C_SYMBOLS["codepilot.llm"]
+    assert "LLMClient" not in hook.FREE_C_SYMBOLS["codepilot.llm"]
+    for module, names in hook.FREE_C_SYMBOLS.items():
+        assert names, f"{module} with no names allows nothing; drop the entry"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # argparse accepts `--arms=agent`. A test for a token literally equal
+        # to `--arms` does not see it, so the union skipped it entirely.
+        "python -m codepilot.bench.run --sample 20 --arms gold --arms=agent",
+        "python -m codepilot.bench.run --arms=agent",
+        "python -m codepilot.bench.run --arms=gold --arms=agentless",
+    ],
+)
+def test_the_equals_spelling_of_arms_is_read(command):
+    allowed, why = hook.verdict(command)
+    assert not allowed, f"escaped the gate: {command!r} ({why})"
+
+
+def test_the_equals_spelling_of_arms_is_read_in_the_free_direction_too():
+    """The same blindness refused a free run, with a false reason.
+
+    `--arms=gold` was blocked because `--arms` was not found, and the refusal
+    then said `--arms` defaults to the paid arms -- about a command that had
+    passed `--arms`. A gate that is wrong about what the command says is not
+    believed the next time it is right.
+    """
+    allowed, why = hook.verdict("python -m codepilot.bench.run --arms=gold")
+    assert allowed, why
+    assert "gold" in why
+    blocked = hook.verdict("python -m codepilot.bench.run --arms=agent")[1]
+    assert "defaults" not in blocked, (
+        "the refusal names a default the command overrode"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["run-all", "runAll", "run2", "run_all"],
+)
+def test_the_subparser_pattern_sees_every_name_argparse_accepts(name):
+    """The mirror test's own reader, checked against names it has to catch.
+
+    A name outside the pattern's character class is not reported missing from
+    `CLI_SUBCOMMANDS`; it is not captured at all, so the mirror compares a set
+    that silently lacks it and passes. Adding `sub.add_parser("run-all", ...)`
+    to `cli.py` left the mirror green. The pattern is tested here so that the
+    mirror is testing `cli.py` rather than its own blind spot.
+    """
+    snippet = f'    x_p = sub.add_parser("{name}", help="h")\n'
+    assert _ADD_PARSER.findall(snippet) == [name]
+
+
+def test_the_subparser_pattern_still_reads_the_real_cli():
+    """And the real file, including a registration split over lines."""
+    source = (REPO / "codepilot" / "cli.py").read_text(encoding="utf-8")
+    assert _ADD_PARSER.findall(source), "the subparsers moved"
+    assert set(_ADD_PARSER.findall(source)) == hook.CLI_SUBCOMMANDS
+    assert _ADD_PARSER.findall('sub.add_parser(\n    "run-all",\n)') == ["run-all"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # One recognised free name anywhere on the line -- even as a `-C`
+        # value -- satisfied the rule, and the unknown branch was never
+        # reached. argparse rejects both of these today; it would not reject a
+        # paid subcommand added tomorrow.
+        'codepilot -C sessions run-all "fix it"',
+        "codepilot sessions run-all",
+        "python -m codepilot.cli -C export sessions deploy",
+        "python -m codepilot.cli doctor reticulate",
+    ],
+)
+def test_an_unrecognised_subcommand_is_refused_even_beside_a_free_one(command):
+    allowed, why = hook.verdict(command)
+    assert not allowed, f"allowed a subcommand it cannot classify: {command!r}"
+    assert "is not a subcommand this gate knows" in why, why
+
+
+def test_the_refusal_names_the_token_it_could_not_place():
+    """Naming it is the whole value: the reader has to know what to fix."""
+    _, why = hook.verdict("codepilot sessions run-all")
+    assert "run-all" in why, why
